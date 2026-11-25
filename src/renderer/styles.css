@@ -1643,6 +1643,29 @@ body.is-resizing {
   color: var(--muted);
 }
 
+#status-version {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--mono-font);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+#status-version[hidden] {
+  display: none;
+}
+
+#status-version::before {
+  content: "";
+  display: inline-block;
+  width: 1px;
+  height: 10px;
+  margin: 0 7px;
+  vertical-align: -1px;
+  background: var(--border);
+}
+
 #app[data-dirty="true"] #status-save {
   color: var(--text);
 }

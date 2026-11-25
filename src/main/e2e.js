@@ -11,6 +11,7 @@ const fsp = fs.promises
 const path = require('node:path')
 const http = require('node:http')
 const { Menu } = require('electron')
+const pkg = require('../../package.json')
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -202,6 +203,17 @@ async function runE2E({ win, cli, paths }) {
        return ids.filter((id) => !document.getElementById(id))`
     )
     assert('页面基础结构完整（10 个核心节点）', Array.isArray(shell) && shell.length === 0, shell)
+
+    const versionText = await run(
+      'status-version',
+      `const el = document.getElementById('status-version');
+       return el && !el.hasAttribute('hidden') ? el.textContent.trim() : null`
+    )
+    assert(
+      '状态栏显示应用版本号',
+      versionText === `v${pkg.version}`,
+      { expected: `v${pkg.version}`, actual: versionText }
+    )
 
     // 1.1 工具栏精简：只保留 5 个入口，5 个操作按钮已删除
     const toolbarCheck = await run(

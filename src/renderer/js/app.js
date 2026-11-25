@@ -1863,6 +1863,7 @@ function cacheUi() {
   ui.statusWords = $('#status-words')
   ui.statusSave = $('#status-save')
   ui.statusMode = $('#status-mode')
+  ui.statusVersion = $('#status-version')
   ui.themeButton = $('[data-action="theme-toggle"]')
   ui.themeIcon = $('#theme-icon')
   ui.recentFiles = $('#recent-files')
@@ -1922,6 +1923,11 @@ async function boot() {
   }
   state.paths = info?.paths || {}
   state.appVersion = info?.appVersion || api.appVersion || '1.0.0'
+  if (ui.statusVersion) {
+    ui.statusVersion.hidden = false
+    ui.statusVersion.textContent = `v${state.appVersion}`
+    ui.statusVersion.title = `MoDex ${state.appVersion}`
+  }
   state.recentFiles = Array.isArray(info?.recentFiles) ? info.recentFiles.slice(0, 10) : []
   state.recentFolders = Array.isArray(info?.recentFolders) ? info.recentFolders.slice(0, 10) : []
   Object.assign(state.settings, DEFAULT_SETTINGS, info?.settings || {})

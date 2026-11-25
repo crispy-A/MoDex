@@ -155,7 +155,7 @@ npm run installer
 ```powershell
 npm test                                   # 单元测试：文件系统 / 保存服务 / 状态 / AI 协议与预算 / 安全回归 / 契约一致性（140 项）
 npm run check                              # 语法门禁：src / scripts / tests 下全部 JS/MJS 可解析
-npm run smoke                              # 两阶段端到端验收：界面断言 144 项 + 关闭自动保存
+npm run smoke                              # 两阶段端到端验收：界面断言 145 项 + 关闭自动保存
 npm run smoke -- --app "release/MoDex-1.1.0-win32-x64/MoDex.exe"   # 验收打包产物
 ```
 
@@ -168,7 +168,7 @@ npm run smoke -- --app "release/MoDex-1.1.0-win32-x64/MoDex.exe"   # 验收打�
 2. 用隔离的 `--user-data` 启动应用，执行 `src/main/e2e.js` 中的端到端驱动；
 3. 验证初始化、文件树展开/点击打开、打开文档、Markdown 渲染（含 `app://file` 本地图片）、三种视图、深浅主题、
    全局快捷键、查找栏、编辑保存落地、右键菜单、侧栏 UI 新建文件、新建文件/文件夹、刷新、重命名、删除到回收站、
-   最小窗口布局、设置持久化、**AI 面板（本地 mock Responses 服务）**等 **144 项断言**（含多文件夹工作区、精简工具栏、
+   最小窗口布局、设置持久化、**AI 面板（本地 mock Responses 服务）**等 **145 项断言**（含多文件夹工作区、精简工具栏、
    单条导航栏与应用菜单、自动保存、7 套预览样式切换、AI 流式/停止/错误/历史/上下文、**外部修改自动重载与提示条**）；
 4. 第二阶段的关闭验证：再启动一次应用，打开文件 → 编辑 → 触发窗口关闭，断言**无保存询问**、进程正常退出且内容落盘；
 5. 把截图写入 `artifacts/e2e/screenshots/`（稳定副本在 `docs/screenshots/`），结果写入 `artifacts/e2e/results.json`，

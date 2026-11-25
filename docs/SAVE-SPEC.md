@@ -2,7 +2,7 @@
 
 > 状态：**P0 + P1 已实现**（`src/main/save-service.js`、`src/main/file-version.js`、`fs:save-file`、
 > 渲染层单飞保存循环、冲突四选一、BOM 往返；当前文件 watcher、自写抑制、外部变更提示条与自动重载；
-> 单测 140、e2e 144 全绿）；P2（草稿恢复）待实现。
+> 单测 140、e2e 145 全绿）；P2（草稿恢复）待实现。
 > 目标是把当前「渲染层比 mtime → 另发一次 IPC 写盘」的保存链路，
 > 换成可证明不会静默覆盖、不会因并发/崩溃丢内容的方案。
 > 适用范围：`src/main/fs-service.js`、`src/main/main.js` 的 `fs:*` IPC、`src/preload/preload.js`、
