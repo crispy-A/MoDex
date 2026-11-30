@@ -124,8 +124,9 @@ npm run package
 # 产物：release/MoDex-1.1.0-win32-x64/MoDex.exe
 ```
 
-打包脚本复用 `node_modules/electron/dist` 已解压的运行时，把 `src/` 与 `assets/` 放进
-`resources/app/`，无需 electron-builder、无需联网下载，产物为绿色免安装目录，双击 exe 即用。
+打包脚本复用 `node_modules/electron/dist` 已解压的运行时，**只把 `src/` 与 `assets/` 放进
+`resources/app/`**，无需 electron-builder、无需联网下载，产物为绿色免安装目录，双击 exe 即用。
+`docs/`（设计规范、SAVE-SPEC、QA 报告）属于仓库资产，不会进入发行包。
 
 ## Logo
 
@@ -153,9 +154,9 @@ npm run installer
 ## 测试与验收
 
 ```powershell
-npm test                                   # 单元测试：文件系统 / 保存服务 / 状态 / AI 协议与预算 / 安全回归 / 契约一致性（140 项）
+npm test                                   # 单元测试：文件系统 / 保存服务 / 状态 / AI 协议与预算 / 安全回归 / 契约一致性（154 项）
 npm run check                              # 语法门禁：src / scripts / tests 下全部 JS/MJS 可解析
-npm run smoke                              # 两阶段端到端验收：界面断言 145 项 + 关闭自动保存
+npm run smoke                              # 两阶段端到端验收：界面断言 150 项 + 关闭自动保存
 npm run smoke -- --app "release/MoDex-1.1.0-win32-x64/MoDex.exe"   # 验收打包产物
 ```
 
@@ -168,8 +169,9 @@ npm run smoke -- --app "release/MoDex-1.1.0-win32-x64/MoDex.exe"   # 验收打�
 2. 用隔离的 `--user-data` 启动应用，执行 `src/main/e2e.js` 中的端到端驱动；
 3. 验证初始化、文件树展开/点击打开、打开文档、Markdown 渲染（含 `app://file` 本地图片）、三种视图、深浅主题、
    全局快捷键、查找栏、编辑保存落地、右键菜单、侧栏 UI 新建文件、新建文件/文件夹、刷新、重命名、删除到回收站、
-   最小窗口布局、设置持久化、**AI 面板（本地 mock Responses 服务）**等 **145 项断言**（含多文件夹工作区、精简工具栏、
-   单条导航栏与应用菜单、自动保存、7 套预览样式切换、AI 流式/停止/错误/历史/上下文、**外部修改自动重载与提示条**）；
+   最小窗口布局、设置持久化、**AI 面板（本地 mock Responses 服务）**等 **150 项断言**（含多文件夹工作区、精简工具栏、
+   单条导航栏与应用菜单、自动保存、7 套预览样式切换、AI 流式/停止/错误/历史/上下文、**外部修改自动重载与提示条**、
+   **父目录改名后已打开文档的路径迁移**）；
 4. 第二阶段的关闭验证：再启动一次应用，打开文件 → 编辑 → 触发窗口关闭，断言**无保存询问**、进程正常退出且内容落盘；
 5. 把截图写入 `artifacts/e2e/screenshots/`（稳定副本在 `docs/screenshots/`），结果写入 `artifacts/e2e/results.json`，
    两阶段全绿才返回 0。AI 部分通过 `--ai-base-url` 指向 `scripts/smoke.mjs` 启动的本地 mock 服务，不调用真实 API。
@@ -184,7 +186,7 @@ npm run smoke -- --app "release/MoDex-1.1.0-win32-x64/MoDex.exe"   # 验收打�
 P0=0、P1=0；P2 中的「外部修改覆盖」「IPC 来源校验」「CSP 补全」「图片响应 CSP」「第二实例打开」已修复，
 其余 P2 为不阻塞的后续建议。*（报告中的「轻墨」为更名前名称，即本产品 MoDex。）*
 **v1.1 起的增量**（AI 生成参数、回收站失败中止、并发打开令牌、主进程安全模块单测等）不在该快照内，
-当前单测已增至 **140 项**，以 `npm test` 与 git 历史为准。
+当前单测已增至 **154 项**，以 `npm test` 与 git 历史为准。
 多文件夹、单条导航栏、自动保存、预览样式、AI 助手、微动效与安装包的验收见报告 §13/§14/§15/§16/§17/§18/§19；AI 实现契约见
 `docs/AI-PANEL-SPEC.md`，设计稿见 `docs/mockups/`；7 套预览样式的调研对比见 `docs/MARKDOWN-STYLE-GALLERY.md`。
 

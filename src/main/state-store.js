@@ -123,6 +123,23 @@ function sanitizeSettings(raw) {
   }
 }
 
+/**
+ * 把 item 从 from 之下迁移到 to 之下。
+ * 重命名的既可能是文件自身，也可能是**父目录**：后者必须按前缀迁移其下的全部条目，
+ * 否则最近列表会继续指向已经不存在的旧路径。不位于 from 之内返回 null。
+ */
+function remapPath(item, from, to) {
+  const lowerItem = item.toLowerCase()
+  const lowerFrom = from.toLowerCase()
+  if (lowerItem === lowerFrom) return to
+  const boundary = lowerFrom.endsWith('\\') ? lowerFrom : `${lowerFrom}\\`
+  if (!lowerItem.startsWith(boundary)) return null
+  const suffix = item.slice(boundary.length)
+  if (!suffix) return to
+  const base = to.endsWith('\\') ? to.slice(0, -1) : to
+  return `${base}\\${suffix}`
+}
+
 /** 合并 settings 补丁：先与基准值合并，再整体清洗 */
 function applySettingsPatch(base, patch) {
   const merged = { ...sanitizeSettings(base), ...(isPlainObject(patch) ? patch : {}) }
@@ -253,17 +270,15 @@ class StateStore {
     const from = normalizeOptionalPath(fromPath)
     const to = normalizeOptionalPath(toPath)
     if (!from || !to) return
-    const replace = (list) => {
-      const next = list.map((item) => (item.toLowerCase() === from.toLowerCase() ? to : item))
-      return normalizeRecentList(next)
-    }
+    const replace = (list) => normalizeRecentList(list.map((item) => remapPath(item, from, to) || item))
     this.state.recentFiles = replace(this.state.recentFiles)
     this.state.recentFolders = replace(this.state.recentFolders)
-    if (this.state.settings.lastFile && this.state.settings.lastFile.toLowerCase() === from.toLowerCase()) {
-      this.state.settings.lastFile = to
+    if (this.state.settings.lastFile) {
+      this.state.settings.lastFile = remapPath(this.state.settings.lastFile, from, to) || this.state.settings.lastFile
     }
-    if (this.state.settings.lastFolder && this.state.settings.lastFolder.toLowerCase() === from.toLowerCase()) {
-      this.state.settings.lastFolder = to
+    if (this.state.settings.lastFolder) {
+      this.state.settings.lastFolder =
+        remapPath(this.state.settings.lastFolder, from, to) || this.state.settings.lastFolder
     }
     this.flush()
   }

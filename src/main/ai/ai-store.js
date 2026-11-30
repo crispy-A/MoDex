@@ -74,6 +74,10 @@ function sanitizeMessage(raw) {
   const usage = sanitizeUsage(raw.usage)
   const error = sanitizeError(raw.error)
   const model = typeof raw.model === 'string' && raw.model ? raw.model.slice(0, 64) : undefined
+  const incompleteReason =
+    typeof raw.incompleteReason === 'string' && raw.incompleteReason
+      ? raw.incompleteReason.slice(0, 200)
+      : undefined
   const durationMs = Number.isFinite(Number(raw.durationMs)) && Number(raw.durationMs) >= 0 ? Math.round(Number(raw.durationMs)) : undefined
   const message = {
     id: safeId(raw.id, 'm'),
@@ -86,6 +90,8 @@ function sanitizeMessage(raw) {
     createdAt: safeTimestamp(raw.createdAt),
   }
   if (model) message.model = model
+  // 截断原因（达到输出上限等）必须保留，否则恢复历史后「回答被截断」的说明会丢失
+  if (incompleteReason) message.incompleteReason = incompleteReason
   if (durationMs !== undefined) message.durationMs = durationMs
   return message
 }

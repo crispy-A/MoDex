@@ -54,6 +54,65 @@ test('sanitizeSession：非法角色被丢弃，未知字段被剥离', () => {
   assert.deepEqual(session.messages[1].usage, { input: 0, output: 3, total: 3 })
 })
 
+test('sanitizeSession：保留 message.model 与 incompleteReason', () => {
+  const session = sanitizeSession({
+    id: 's_v1',
+    title: '截断的对话',
+    model: 'deepseek-v4-pro',
+    messages: [
+      {
+        id: 'm_1',
+        role: 'assistant',
+        content: '答',
+        model: 'deepseek-v4-pro',
+        status: 'incomplete',
+        incompleteReason: 'max_output_tokens',
+      },
+      // 超长截断原因被裁剪到 200 字符，非字符串/空值不落字段
+      { id: 'm_2', role: 'assistant', content: 'b', incompleteReason: 'x'.repeat(500) },
+      { id: 'm_3', role: 'assistant', content: 'c', incompleteReason: '' },
+      { id: 'm_4', role: 'assistant', content: 'd', incompleteReason: 123 },
+    ],
+  })
+  assert.equal(session.messages[0].model, 'deepseek-v4-pro')
+  assert.equal(session.messages[0].incompleteReason, 'max_output_tokens')
+  assert.equal(session.messages[1].incompleteReason.length, 200)
+  assert.equal(session.messages[2].incompleteReason, undefined)
+  assert.equal(session.messages[3].incompleteReason, undefined)
+})
+
+test('ai-store：message.model 与 incompleteReason 保存后重新读取仍在', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'modex-ai-store-fields-'))
+  t.after(async () => {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+  })
+  const filePath = path.join(dir, 'sessions.json')
+  const store = createAiStore({ filePath })
+  await store.save(
+    makeSession({
+      messages: [
+        { id: 'm_1', role: 'user', content: '写长文', createdAt: Date.now() },
+        {
+          id: 'm_2',
+          role: 'assistant',
+          content: '前半段',
+          model: 'deepseek-v4-pro',
+          status: 'incomplete',
+          incompleteReason: 'max_output_tokens',
+          createdAt: Date.now(),
+        },
+      ],
+    })
+  )
+
+  // 重新打开存储（模拟重启后从历史恢复会话）
+  const reopened = createAiStore({ filePath })
+  const restored = await reopened.get('s_test1')
+  assert.ok(restored, '会话应可读回')
+  assert.equal(restored.messages[1].model, 'deepseek-v4-pro')
+  assert.equal(restored.messages[1].incompleteReason, 'max_output_tokens')
+})
+
 test('ai-store：保存/读取/列表/删除与持久化', async (t) => {
   const store = await makeStore(t)
   const saved = await store.save(makeSession())

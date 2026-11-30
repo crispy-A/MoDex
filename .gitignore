@@ -1,5 +1,11 @@
-﻿node_modules/
+node_modules/
 release/
 artifacts/
 *.log
 .DS_Store
+
+# 本地工具产物，不属于项目源码
+# Obsidian 打开过项目根留下的库配置（任何目录下都不是源码）
+.obsidian/
+# MoDex 未保存文档的默认文件名，仅忽略项目根下的这一个
+/未命名.md

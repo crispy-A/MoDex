@@ -296,6 +296,24 @@ test('StateStore：重命名后替换最近路径，删除后移除', async (t) 
   assert.deepEqual(store.getRecentFiles(), [])
 })
 
+test('StateStore：重命名父目录时迁移其下的最近文件与设置', async (t) => {
+  const file = await makeTempFile(t)
+  const store = new StateStore(file)
+  store.load()
+  store.addRecent('folder', 'D:\\notes')
+  store.addRecent('file', 'D:\\notes\\sub\\a.md')
+  // 前缀相似但不是同一层目录：不能被误迁移
+  store.addRecent('file', 'D:\\notes2\\b.md')
+  assert.deepEqual(store.getRecentFiles(), ['D:\\notes2\\b.md', 'D:\\notes\\sub\\a.md'])
+
+  store.replaceRecentPath('D:\\notes', 'D:\\archive')
+
+  assert.deepEqual(store.getRecentFolders(), ['D:\\archive'])
+  assert.deepEqual(store.getRecentFiles(), ['D:\\notes2\\b.md', 'D:\\archive\\sub\\a.md'])
+  assert.equal(store.getSettings().lastFolder, 'D:\\archive')
+  assert.equal(store.getSettings().lastFile, 'D:\\notes2\\b.md')
+})
+
 test('sanitizeState：窗口与最近列表结构清洗', () => {
   const state = sanitizeState({
     settings: { theme: 'dark' },

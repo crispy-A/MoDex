@@ -1537,6 +1537,86 @@ async function runE2E({ win, cli, paths }) {
         historyFlow && { count: historyFlow.count, messages: historyFlow.messages }
       )
 
+      // 侧条（rail）的历史按钮：展开面板后弹层必须保持打开
+      // 回归点：document 的「点击外部关闭」曾只认 #ai-history，导致 rail 按钮点开即被关掉
+      const railHistoryFlow = await run(
+        'ai-rail-history',
+        `document.getElementById('ai-collapse').click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const panel = document.getElementById('ai-panel');
+         const railBtn = document.getElementById('ai-rail-history');
+         const modeBefore = panel ? panel.dataset.mode : null;
+         if (railBtn) railBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const popover = document.getElementById('ai-history-popover');
+         return {
+           modeBefore,
+           mode: panel ? panel.dataset.mode : null,
+           historyVisible: !!popover && !popover.hidden,
+         }`
+      )
+      assert(
+        '侧条历史按钮展开面板后弹层仍打开',
+        railHistoryFlow &&
+          railHistoryFlow.modeBefore === 'rail' &&
+          railHistoryFlow.mode === 'open' &&
+          railHistoryFlow.historyVisible === true,
+        railHistoryFlow
+      )
+
+      // 复制按钮只应触发一次
+      // 回归点：按钮上直接绑了 click，同时 #ai-messages 又做了事件委托 => 复制两次、toast 两条
+      const copyOnceFlow = await run(
+        'ai-copy-once',
+        `const toasts = document.getElementById('toasts');
+         if (toasts) toasts.replaceChildren();
+         const articles = [...document.querySelectorAll('#ai-messages article.ai-msg')];
+         const target = articles.reverse().find((node) => node.dataset.role === 'assistant' && node.querySelector('[data-copy]'));
+         const button = target ? target.querySelector('[data-copy]') : null;
+         if (button) button.click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const texts = [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || '');
+         return {
+           clicked: !!button,
+           copyToasts: texts.filter((text) => text.indexOf('已复制') >= 0).length,
+           texts,
+         }`
+      )
+      assert(
+        '复制按钮只触发一次（无双路监听）',
+        copyOnceFlow && copyOnceFlow.clicked === true && copyOnceFlow.copyToasts === 1,
+        copyOnceFlow && { clicked: copyOnceFlow.clicked, copyToasts: copyOnceFlow.copyToasts }
+      )
+
+      // 清除密钥的二次确认不能跨弹窗残留
+      // 回归点：确认态只在 3s 定时器里复位，关掉设置再打开会残留「再次点击确认」，单击即清密钥
+      const clearConfirmFlow = await run(
+        'ai-clear-confirm-reset',
+        `document.getElementById('ai-settings-open').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const clearBtn = document.getElementById('ai-key-clear');
+         const visible = !!clearBtn && !clearBtn.hidden;
+         if (clearBtn) clearBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         const armedText = clearBtn ? clearBtn.textContent.trim() : '';
+         document.getElementById('ai-settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         document.getElementById('ai-settings-open').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const reopenedText = clearBtn ? clearBtn.textContent.trim() : '';
+         document.getElementById('ai-settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         return { visible, armedText, reopenedText }`
+      )
+      assert(
+        '清除密钥的二次确认跨弹窗被复位',
+        clearConfirmFlow &&
+          clearConfirmFlow.visible === true &&
+          clearConfirmFlow.armedText.includes('再次点击确认') &&
+          clearConfirmFlow.reopenedText === '清除密钥',
+        clearConfirmFlow
+      )
+
       const aiSettingsPersisted = await run(
         'ai-settings-persisted',
         `const settings = await window.api.saveSettings({});
@@ -1702,6 +1782,101 @@ async function runE2E({ win, cli, paths }) {
        return { saved: saved && saved.theme, readback: readback && readback.theme }`
     )
     assert('设置持久化接口正常', settings && settings.saved === 'dark' && settings.readback === 'dark', settings)
+
+    // 14. 父目录重命名后，已打开文档的路径必须跟着迁移
+    //     回归点：onRenamed 只做「精确相等」比较，父目录改名时文档仍指向旧路径，
+    //     之后的保存会写回不存在的旧位置（主进程判 CONFLICT/deleted）。
+    const subDir = path.join(rootDir, '子目录')
+    const renamedDir = path.join(rootDir, '子目录-改名')
+    const subFile = path.join(subDir, '笔记.md')
+    const renameFlow = await run(
+      'rename-parent-dir',
+      `const dirRowByName = (name) => {
+         const item = [...document.querySelectorAll('#tree li.tree-item[data-type="dir"]')].find(
+           (node) => (node.querySelector('.tree-label') || {}).textContent === name
+         );
+         return item ? item.querySelector('.tree-row') || item : null;
+       };
+       const ensureExpanded = async (name) => {
+         for (let i = 0; i < 12; i += 1) {
+           const item = [...document.querySelectorAll('#tree li.tree-item[data-type="dir"]')].find(
+             (node) => (node.querySelector('.tree-label') || {}).textContent === name
+           );
+           if (item && item.dataset.expanded === 'true') return true;
+           if (item) {
+             (item.querySelector('.tree-row') || item).click();
+           } else {
+             // 目录行根本没渲染 => 根目录被折叠了，先展开根
+             const rootItem = document.querySelector('#tree li.tree-item[data-root="true"]');
+             const rootRow = rootItem ? rootItem.querySelector('.tree-row') : null;
+             if (rootRow) rootRow.click();
+           }
+           await new Promise((resolve) => setTimeout(resolve, 350));
+         }
+         return false;
+       };
+       const renameDir = async (fromName, toName) => {
+         if (!(await ensureExpanded(fromName))) return { ok: false, reason: 'not-expanded:' + fromName };
+         const row = dirRowByName(fromName);
+         if (!row) return { ok: false, reason: 'no-row:' + fromName };
+         const rect = row.getBoundingClientRect();
+         row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 60, clientY: rect.top + 12 }));
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const menu = document.getElementById('context-menu');
+         const renameButton = menu ? menu.querySelector('li[data-menu-action="tree:rename"] button') : null;
+         if (!renameButton) return { ok: false, reason: 'no-rename-item' };
+         renameButton.click();
+         let input = null;
+         for (let i = 0; i < 20 && !input; i += 1) {
+           await new Promise((resolve) => setTimeout(resolve, 150));
+           input = document.querySelector('#tree .tree-input');
+         }
+         if (!input) return { ok: false, reason: 'no-inline-input' };
+         input.value = toName;
+         input.dispatchEvent(new Event('input', { bubbles: true }));
+         input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 1200));
+         return { ok: true };
+       };
+
+       await window.__qm.openPath(${JSON.stringify(subFile)});
+       await new Promise((resolve) => setTimeout(resolve, 500));
+       const before = window.__qm.getState();
+
+       const step1 = await renameDir('子目录', '子目录-改名');
+       const afterRename = window.__qm.getState();
+       const oldPath = await window.api.pathInfo(${JSON.stringify(subFile)});
+
+       const step2 = await renameDir('子目录-改名', '子目录');
+       const afterRestore = window.__qm.getState();
+
+       return {
+         beforePath: before.filePath,
+         step1,
+         afterPath: afterRename.filePath,
+         afterName: afterRename.fileName,
+         oldStillExists: Boolean(oldPath && oldPath.exists),
+         step2,
+         restoredPath: afterRestore.filePath,
+       }`
+    )
+    assert(
+      '父目录改名后已打开文档的路径随之迁移',
+      renameFlow &&
+        renameFlow.beforePath === subFile &&
+        Boolean(renameFlow.step1 && renameFlow.step1.ok) &&
+        renameFlow.afterPath === path.join(renamedDir, '笔记.md') &&
+        renameFlow.afterName === '笔记.md',
+      renameFlow
+    )
+    assert(
+      '父目录改名后旧路径已不存在，改回后文档路径复原',
+      renameFlow &&
+        renameFlow.oldStillExists === false &&
+        Boolean(renameFlow.step2 && renameFlow.step2.ok) &&
+        renameFlow.restoredPath === subFile,
+      renameFlow && { oldStillExists: renameFlow.oldStillExists, restoredPath: renameFlow.restoredPath }
+    )
   } catch (err) {
     fail('unexpected', err)
   }

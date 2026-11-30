@@ -6,6 +6,7 @@
  * resources/app，重命名可执行文件，产出免安装目录：
  *   release/MoDex-win32-x64/MoDex.exe
  * 不依赖 electron-builder / 网络下载，产物为绿色便携版。
+ * docs/ 是仓库资产（设计规范、QA 报告），不进入发行包。
  */
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -71,9 +72,9 @@ async function copyApp() {
   if (fs.existsSync(path.join(projectRoot, 'assets'))) {
     await fsp.cp(path.join(projectRoot, 'assets'), path.join(appDir, 'assets'), { recursive: true })
   }
-  if (fs.existsSync(path.join(projectRoot, 'docs'))) {
-    await fsp.cp(path.join(projectRoot, 'docs'), path.join(appDir, 'docs'), { recursive: true })
-  }
+  // 刻意不打进 docs/：里面是内部设计规范、SAVE-SPEC 的竞态分析、QA 报告的缺陷清单与
+  // 威胁模型，属于仓库资产而非运行所需（渲染层与主进程都不读取 docs/）。
+  // 打包后随用户分发会平白暴露实现细节并增大体积。
   if (fs.existsSync(path.join(projectRoot, 'README.md'))) {
     await fsp.copyFile(path.join(projectRoot, 'README.md'), path.join(outDir, 'README.md'))
   }

@@ -19,6 +19,7 @@ import {
   isSameOrInside,
   isAbsolutePath,
   normalizeForCompare,
+  rebasePath,
 } from './util.js'
 import { icons } from './icons.js'
 import { initEditor } from './editor.js'
@@ -1236,18 +1237,27 @@ async function handleBeforeDelete(targetPath) {
   return confirmUnsavedIfNeeded()
 }
 
+/**
+ * 重命名回调：既可能是文件自身改名，也可能是**父目录**改名。
+ * 两种情况都要把当前文档路径迁移到新位置，否则之后保存会写回旧路径。
+ */
 function handleRenamed(oldPath, newPath, name) {
-  if (state.doc?.path && normalizeForCompare(state.doc.path) === normalizeForCompare(oldPath)) {
-    state.doc.path = newPath
-    state.doc.fileName = name || api.basename(newPath)
-    preview?.setBaseDir(api.dirname(newPath))
-    updateDocUi()
-    tree?.setCurrentFile(newPath)
-    syncActiveFileWatch(newPath)
+  const docPath = state.doc?.path
+  if (docPath) {
+    const nextPath = rebasePath(docPath, oldPath, newPath)
+    if (nextPath) {
+      state.doc.path = nextPath
+      // 只有文件自身被改名时才换文件名；父目录改名时文件名保持不变
+      if (normalizeForCompare(docPath) === normalizeForCompare(oldPath)) {
+        state.doc.fileName = name || api.basename(nextPath)
+      }
+      preview?.setBaseDir(api.dirname(nextPath))
+      updateDocUi()
+      tree?.setCurrentFile(nextPath)
+      syncActiveFileWatch(nextPath)
+    }
   }
-  state.recentFiles = state.recentFiles.map((item) =>
-    normalizeForCompare(item) === normalizeForCompare(oldPath) ? newPath : item
-  )
+  state.recentFiles = state.recentFiles.map((item) => rebasePath(item, oldPath, newPath) || item)
   renderRecent()
 }
 

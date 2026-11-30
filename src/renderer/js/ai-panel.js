@@ -11,6 +11,7 @@
 import { $, $$, el, clamp, copyText, makeDragResizer, streamRenderInterval } from './util.js'
 import { icons } from './icons.js'
 import { renderMarkdown } from './markdown.js'
+import { buildSessionSnapshot } from './session-snapshot.js'
 import {
   CONTEXT_WINDOW_IDS as CONTEXT_WINDOW_OPTIONS,
   OUTPUT_TOKEN_PRESETS as MAX_OUTPUT_TOKEN_OPTIONS,
@@ -45,6 +46,11 @@ const MIN_PANEL_WIDTH = 320
 const MAX_PANEL_WIDTH = 560
 const DEFAULT_PANEL_WIDTH = 360
 const TITLE_LIMIT = 24
+/**
+ * 历史弹层的触发点：面板头部的历史按钮 + 侧条（rail）的历史按钮。
+ * 「点击外部关闭」必须把两者都算作内部，否则侧条按钮会先展开面板再被自身点击关掉。
+ */
+const HISTORY_TRIGGER_SELECTOR = '#ai-history, #ai-rail-history, #ai-history-popover'
 
 let MODULE_ID = 0
 
@@ -604,28 +610,7 @@ export function initAiPanel(deps = {}) {
   }
 
   function sessionSnapshot() {
-    if (!currentSession) return null
-    const messages = currentSession.messages
-      .filter((message) => message && message.status !== 'streaming')
-      .map((message) => ({
-        id: message.id,
-        role: message.role,
-        content: String(message.content || ''),
-        reasoning: String(message.reasoning || ''),
-        status: message.status || 'done',
-        usage: message.usage || undefined,
-        error: message.error || undefined,
-        durationMs: Number(message.durationMs) || undefined,
-        createdAt: message.createdAt || Date.now(),
-      }))
-    return {
-      id: currentSession.id,
-      title: currentSession.title,
-      model: currentSession.model || currentModel(),
-      createdAt: currentSession.createdAt,
-      updatedAt: Date.now(),
-      messages,
-    }
+    return buildSessionSnapshot(currentSession, { fallbackModel: currentModel() })
   }
 
   async function saveCurrentSession() {
@@ -928,7 +913,6 @@ export function initAiPanel(deps = {}) {
       dataset: { retry: '' },
       text: '重试',
     })
-    retry.addEventListener('click', () => retryLast())
     actions.append(retry)
     if (['AUTH', 'NO_KEY', 'BALANCE', 'INVALID_REQUEST'].includes(error.code)) {
       const openSettingsBtn = el('button', {
@@ -937,7 +921,6 @@ export function initAiPanel(deps = {}) {
         dataset: { openSettings: '' },
         text: '打开 AI 设置',
       })
-      openSettingsBtn.addEventListener('click', () => openSettings())
       actions.append(openSettingsBtn)
     }
     card.append(title, description, actions)
@@ -980,7 +963,7 @@ export function initAiPanel(deps = {}) {
     if (message.content) {
       const copy = el('button', { type: 'button', className: 'ai-msg-action', dataset: { copy: '' } })
       copy.innerHTML = `${icons.copy}<span>复制</span>`
-      copy.addEventListener('click', () => safeCopy(message.content))
+      // 点击统一由 #ai-messages 的委托处理器处理（见 bindEvents），此处不再单独绑定，避免触发两次
       actions.append(copy)
     }
     if (actions.childElementCount) article.append(actions)
@@ -1014,7 +997,7 @@ export function initAiPanel(deps = {}) {
       if (!actions.querySelector('[data-copy]')) {
         const copy = el('button', { type: 'button', className: 'ai-msg-action', dataset: { copy: '' } })
         copy.innerHTML = `${icons.copy}<span>复制</span>`
-        copy.addEventListener('click', () => safeCopy(message.content))
+        // 同上：交给 #ai-messages 的事件委托，避免一次点击复制两次
         actions.replaceChildren(copy)
       }
       if (!actions.isConnected) article.append(actions)
@@ -1368,10 +1351,22 @@ export function initAiPanel(deps = {}) {
     updateWelcomeStatus()
   }
 
+  /** 复位「清除密钥」的二次确认状态（弹窗开关与真正清除后都要调用） */
+  function resetClearConfirm() {
+    clearConfirming = false
+    if (clearConfirmTimer) {
+      clearTimeout(clearConfirmTimer)
+      clearConfirmTimer = null
+    }
+    if (keyClear) keyClear.textContent = '清除密钥'
+  }
+
   function openSettings() {
     if (!settingsOverlay) return
     closeModelMenu()
     closeHistory()
+    // 重开设置时必须复位二次确认，否则残留的「再次点击确认」会让一次点击就清掉密钥
+    resetClearConfirm()
     settingsOverlay.hidden = false
     updateKeyUi()
     renderModelSelect()
@@ -1393,6 +1388,7 @@ export function initAiPanel(deps = {}) {
     settingsOverlay.hidden = true
     setSettingsStatus('')
     if (keySave) keySave.disabled = false
+    resetClearConfirm()
   }
 
   async function saveKeyAndVerify() {
@@ -1475,16 +1471,11 @@ export function initAiPanel(deps = {}) {
     if (!clearConfirming) {
       clearConfirming = true
       if (keyClear) keyClear.textContent = '再次点击确认'
-      clearTimeout(clearConfirmTimer)
-      clearConfirmTimer = setTimeout(() => {
-        clearConfirming = false
-        if (keyClear) keyClear.textContent = '清除密钥'
-      }, 3000)
+      if (clearConfirmTimer) clearTimeout(clearConfirmTimer)
+      clearConfirmTimer = setTimeout(() => resetClearConfirm(), 3000)
       return
     }
-    clearConfirming = false
-    clearTimeout(clearConfirmTimer)
-    if (keyClear) keyClear.textContent = '清除密钥'
+    resetClearConfirm()
     try {
       await aiApi.clearKey()
       hasKey = false
@@ -1633,7 +1624,8 @@ export function initAiPanel(deps = {}) {
       if (modelMenuOpen && !source.closest('#ai-model-menu') && !source.closest('#ai-model-button')) {
         closeModelMenu()
       }
-      if (historyOpen && !source.closest('#ai-history-popover') && !source.closest('#ai-history')) {
+      // 历史弹层由多处触发（面板头部按钮、侧条 rail 按钮），任一触发点都不应被当作「外部点击」
+      if (historyOpen && !source.closest(HISTORY_TRIGGER_SELECTOR)) {
         closeHistory()
       }
     })

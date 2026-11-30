@@ -203,6 +203,24 @@ export function isSameOrInside(child, parent) {
   return childPath.startsWith(parentPath.endsWith('\\') ? parentPath : `${parentPath}\\`)
 }
 
+/**
+ * 把 targetPath 从 oldBase 之下迁移到 newBase 之下（父目录被重命名时同步已打开文档的路径）。
+ * - 边界与大小写按 Windows 语义判断（复用 isSameOrInside），不位于 oldBase 内返回 null
+ * - 保留 newBase 与目标路径尾部原始的大小写，只替换前缀
+ * - oldBase 自带尾部分隔符、newBase 为盘符根（D:\）时同样正确
+ */
+export function rebasePath(targetPath, oldBase, newBase) {
+  const target = String(targetPath ?? '')
+  const from = String(oldBase ?? '')
+  const to = String(newBase ?? '')
+  if (!target || !from || !to) return null
+  if (!isSameOrInside(target, from)) return null
+  const suffix = target.slice(from.length)
+  if (!suffix) return to
+  const base = /[\\/]$/.test(to) ? to.slice(0, -1) : to
+  return /^[\\/]/.test(suffix) ? `${base}${suffix}` : `${base}\\${suffix}`
+}
+
 /** 文本截断（用于标题 / 占位提示） */
 export function truncate(text, max = 64) {
   const value = String(text ?? '')
