@@ -1,0 +1,51 @@
+MoDex 第三方组件声明
+====================
+
+本产品包含以下开源软件。各组件的版权与许可仅覆盖该组件自身，不改变 MoDex
+自身代码的 MIT 许可。
+
+1. markdown-it 14.x
+   用途：Markdown 渲染（src/renderer/vendor/markdown-it.min.js）
+   版权：Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin
+   许可：MIT License
+   主页：https://github.com/markdown-it/markdown-it
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+2. Electron 40.x（随发行包分发的运行时）
+   用途：桌面应用运行时（发行包根目录，MoDex.exe 及同目录 DLL）
+   版权：Copyright (c) Electron contributors
+         Copyright (c) 2013-2020 GitHub Inc.
+   许可：MIT License
+   主页：https://github.com/electron/electron
+   完整许可文本见发行包根目录 LICENSE.electron.txt（Electron 自带，已另存以免与
+   MoDex 的 LICENSE 同名覆盖）。
+
+3. Chromium（Electron 内置）
+   用途：Electron 内核
+   许可：BSD 系许可及第三方声明
+   完整第三方声明见发行包根目录 LICENSES.chromium.html（Electron 自带）。
+
+4. Node.js（Electron 内置）
+   用途：主进程运行时
+   版权：Copyright Node.js contributors
+   许可：MIT License
+   主页：https://github.com/nodejs/node
+
+   完整许可文本见发行包根目录 LICENSE.electron.txt（该文件已包含 Node.js 的 MIT 声明）。

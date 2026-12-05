@@ -75,8 +75,19 @@ async function copyApp() {
   // 刻意不打进 docs/：里面是内部设计规范、SAVE-SPEC 的竞态分析、QA 报告的缺陷清单与
   // 威胁模型，属于仓库资产而非运行所需（渲染层与主进程都不读取 docs/）。
   // 打包后随用户分发会平白暴露实现细节并增大体积。
-  if (fs.existsSync(path.join(projectRoot, 'README.md'))) {
-    await fsp.copyFile(path.join(projectRoot, 'README.md'), path.join(outDir, 'README.md'))
+  // 许可文件随发行包分发：LICENSE 是 MoDex 自身的 MIT 文本（MIT 要求副本保留版权与许可声明），
+  // THIRD-PARTY-NOTICES 覆盖 markdown-it 等随包分发的第三方组件；Electron/Chromium 自带的
+  // LICENSES.chromium.html 已在根目录。Electron 自带的 LICENSE 会被下面的 MoDex LICENSE 覆盖，
+  // 先把它另存为 LICENSE.electron.txt，保留 Electron/Node.js 的 MIT 版权声明。
+  const electronLicense = path.join(outDir, 'LICENSE')
+  if (fs.existsSync(electronLicense)) {
+    await fsp.rename(electronLicense, path.join(outDir, 'LICENSE.electron.txt'))
+  }
+  for (const name of ['README.md', 'LICENSE', 'THIRD-PARTY-NOTICES']) {
+    const file = path.join(projectRoot, name)
+    if (fs.existsSync(file)) {
+      await fsp.copyFile(file, path.join(outDir, name))
+    }
   }
 
   const runtimePkg = {

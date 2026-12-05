@@ -4,7 +4,7 @@
   "version": "1.1.0",
   "description": "MoDex：轻量化 Markdown 编辑器桌面应用，支持编辑、预览、文件与文件夹管理",
   "main": "src/main/main.js",
-  "author": "AQ",
+  "author": "crispy-A",
   "license": "MIT",
   "private": true,
   "scripts": {

@@ -33,3 +33,17 @@ test('package.mjs：把 docs/ 拷进发行包会失败', () => {
 test('package.mjs：resources/app 只包含运行时需要的 src 与 assets', () => {
   assert.deepEqual(copiedAppRoots().sort(), ['assets', 'src'])
 })
+
+test('package.mjs：许可文件随发行包分发，且 Electron 的 LICENSE 不被 MoDex 的覆盖', () => {
+  // MIT 要求副本保留版权与许可声明：MoDex 的 LICENSE 与第三方声明必须进发行包根目录。
+  const copiedFiles = [...source.matchAll(/for \(const name of \[([^\]]+)\]\)/g)]
+    .flatMap((match) => [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]))
+  for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES']) {
+    assert.ok(copiedFiles.includes(name), `打包脚本应把 ${name} 拷进发行包根目录`)
+  }
+  // Electron 自带的 LICENSE 与 MoDex 的同名，必须先另存，否则 Electron/Node.js 的 MIT 声明会丢失。
+  assert.ok(
+    /fsp\.rename\(\s*electronLicense,\s*path\.join\(outDir,\s*'LICENSE\.electron\.txt'\)/.test(source),
+    '应先把 Electron 的 LICENSE 另存为 LICENSE.electron.txt，再拷入 MoDex 的 LICENSE'
+  )
+})

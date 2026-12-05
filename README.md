@@ -254,7 +254,7 @@ MoDex/
 
 ## 许可证
 
-MIT License，版权归 AQ 所有；详见 [LICENSE](LICENSE)。
+MIT License，版权归 crispy-A 所有；详见 [LICENSE](LICENSE)。第三方组件声明见 [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES)。
 
 
 
