@@ -4691,6 +4691,185 @@ body.is-resizing {
   background: var(--danger-soft);
 }
 
+/* ---------- 回答写回：主操作按钮（插入 / 替换 / 追加） ---------- */
+.ai-msg-action-primary {
+  color: var(--accent);
+}
+
+.ai-msg-action-primary:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ai-msg-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ai-msg-action:disabled:hover {
+  background: transparent;
+  color: var(--faint);
+}
+
+/* 自定义指令卡片的图标用强调色底，与内置区分 */
+.ai-quick-icon.is-custom {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ---------- 输入框「/」命令菜单（位置由 JS 按输入框实际位置设置） ---------- */
+.ai-command-popover {
+  right: auto;
+  top: auto;
+  left: 10px;
+  width: min(340px, calc(100% - 20px));
+  max-height: 300px;
+}
+
+.ai-cmd-group {
+  padding: 6px 8px 3px;
+  color: var(--faint);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ai-cmd-row {
+  border-radius: 5px;
+}
+
+.ai-cmd-row.is-active > .ai-pop-row,
+.ai-cmd-row:hover > .ai-pop-row {
+  background: var(--hover);
+}
+
+.ai-cmd-row .ai-pop-row:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---------- 指令管理弹窗 ---------- */
+.ai-modal-wide {
+  width: 560px;
+}
+
+.ai-commands-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  margin-top: 12px;
+  padding-right: 2px;
+  overflow: auto;
+}
+
+.ai-commands-empty {
+  margin: 0;
+  padding: 10px 2px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.ai-cmd-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-soft);
+}
+
+.ai-cmd-item-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-cmd-item-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ai-cmd-item-meta {
+  color: var(--faint);
+  font-family: var(--mono-font);
+  font-size: 10px;
+}
+
+.ai-cmd-item-prompt {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-cmd-item-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+.ai-cmd-item-actions .ai-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.ai-command-form {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.ai-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.ai-input-wrap-area {
+  height: auto;
+  min-height: 84px;
+  padding: 6px 9px;
+  align-items: stretch;
+}
+
+.ai-input-wrap-area textarea {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--ui-font);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ai-input-wrap-area textarea::placeholder {
+  color: var(--faint);
+}
+
+#ai-commands .ai-modal-foot {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .ai-field-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ai-stream-cursor,
   .ai-rail-mark.is-generating::after {
@@ -4747,9 +4926,14 @@ body.is-resizing {
 #app-menu:not([hidden]),
 #app-submenu:not([hidden]),
 #ai-model-menu:not([hidden]),
-#ai-history-popover:not([hidden]) {
+#ai-history-popover:not([hidden]),
+#ai-command-menu:not([hidden]) {
   animation: qm-pop-in 120ms var(--ease);
   transform-origin: top left;
+}
+
+.ai-command-popover {
+  transform-origin: bottom left;
 }
 
 /* AI 面板：dock 淡入；窄窗口抽屉从右侧轻滑入 */
@@ -4770,7 +4954,8 @@ body.is-resizing {
   animation: qm-fade-in 120ms var(--ease);
 }
 
-#ai-settings:not([hidden]) .ai-modal {
+#ai-settings:not([hidden]) .ai-modal,
+#ai-commands:not([hidden]) .ai-modal {
   animation: qm-modal-in 150ms var(--ease);
 }
 

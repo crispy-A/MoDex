@@ -102,8 +102,18 @@ interface Settings {
   aiContextWindow: 'auto' | '32k' | '64k' | '128k' | '256k' | '512k' | '1m'
                                              // 输入预算（对话历史 + 当前文档），默认 '128k'；auto = 模型上限
   aiMaxOutputTokens: number                  // 最大输出 token（含思考内容），1024–393216，默认 8192
+  aiCustomCommands: AiCommand[]              // 用户自定义 AI 指令，默认 []；主进程清洗（见 docs/AI-PANEL-SPEC.md §3.11）
   aiReasoningEffort: 'none' | 'low' | 'high' | 'max'
                                              // 思考等级（Responses API reasoning.effort），默认 'high'；none = 关闭思考
+}
+
+/** 用户自定义 AI 指令；内置指令由渲染层 ai-commands.js 提供，不入 Settings。清洗规则见 docs/AI-PANEL-SPEC.md §3.11 */
+interface AiCommand {
+  id: string                                  // /^[A-Za-z0-9_-]{1,40}$/，自定义指令不得以 "builtin:" 开头
+  label: string                               // 1–24 字符
+  prompt: string                              // 1–2000 字符
+  scope: 'selection' | 'document' | 'none'    // 发送时附带选区 / 当前文档 / 不附带
+  apply: 'insert' | 'replace' | 'append' | 'none'   // 回答默认去向（写回文档的方式）
 }
 
 window.api = {

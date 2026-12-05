@@ -34,7 +34,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 /**
  * 本地 Mock AI 服务（DeepSeek Responses 协议）：
  * e2e 不依赖真实 API Key；通过 --ai-base-url 指向这里。
- * 剧本：普通回答 / 上下文回答 / 慢速流（停止测试）/ 429 / 500。
+ * 剧本：普通回答 / 上下文回答 / 指令回答（带围栏与客套，供写回剥离验证）/ 慢速流（停止测试）/ 429 / 500。
+ * GET /__last-request 返回最近一次请求的摘要（model / instructions / hasContext / contextName / contextChars / isCommand …）。
  */
 async function startMockAiServer() {
   let lastRequest = null
@@ -84,7 +85,11 @@ async function startMockAiServer() {
         input: payload.input,
         instructions: payload.instructions,
         hasContext: /<当前文档/.test(String(payload.instructions || '')),
+        // 上下文块里的文件名：选区类指令带「选中内容」，文档类带真实文件名；长度用于断言只发了选区
+        contextName: (String(payload.instructions || '').match(/<当前文档 name="([^"]*)"/) || [])[1] || null,
+        contextChars: (String(payload.instructions || '').match(/<当前文档[^>]*>\n([\s\S]*?)\n<\/当前文档>/) || [, ''])[1].length,
         userText,
+        isCommand: /只输出改写后的正文/.test(userText),
         maxOutputTokens: payload.max_output_tokens,
         reasoningEffort: payload.reasoning && payload.reasoning.effort,
         stream: payload.stream,
@@ -142,6 +147,32 @@ async function startMockAiServer() {
           timers.push(setTimeout(tick, 150))
         }
         timers.push(setTimeout(tick, 150))
+        return
+      }
+
+      // 指令类请求（prompt 含「只输出改写后的正文」）：回一段可直接写回文档的纯正文，
+      // 并故意带 ``` 围栏 + 客套首尾，验证渲染层 stripAnswerChatter 能剥干净
+      if (lastRequest.isCommand) {
+        const segments = ['```markdown\n', '好的，以下是改写后的版本：\n\n', '路面的光被拉成细线，像一串没说完的话。\n\n', '希望对你有帮助！\n', '```']
+        let index = 0
+        const tick = () => {
+          if (index < segments.length) {
+            writeEvent('response.output_text.delta', { type: 'response.output_text.delta', delta: segments[index] })
+            index += 1
+            timers.push(setTimeout(tick, 20))
+            return
+          }
+          writeEvent('response.completed', {
+            type: 'response.completed',
+            response: {
+              id: 'resp_mock',
+              status: 'completed',
+              usage: { input_tokens: 48, output_tokens: 24, total_tokens: 72 },
+            },
+          })
+          res.end()
+        }
+        tick()
         return
       }
 

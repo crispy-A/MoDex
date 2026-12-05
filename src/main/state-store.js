@@ -21,6 +21,7 @@ const {
   MIN_OUTPUT_TOKENS,
   MAX_OUTPUT_TOKENS,
 } = require('./ai/ai-options.js')
+const { MAX_CUSTOM_COMMANDS, sanitizeCustomCommands } = require('./ai/ai-commands.js')
 const MAX_RECENT = 10
 const MAX_OPEN_FOLDERS = 12
 
@@ -51,6 +52,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   aiContextWindow: DEFAULT_CONTEXT_WINDOW,
   aiMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
   aiReasoningEffort: DEFAULT_REASONING_EFFORT,
+  // 用户自定义 AI 指令（内置指令由代码提供，不入设置）；结构见 docs/AI-PANEL-SPEC.md §3.11
+  aiCustomCommands: Object.freeze([]),
 })
 
 function isPlainObject(value) {
@@ -120,6 +123,7 @@ function sanitizeSettings(raw) {
     aiReasoningEffort: AI_REASONING_EFFORTS.includes(input.aiReasoningEffort)
       ? input.aiReasoningEffort
       : DEFAULT_SETTINGS.aiReasoningEffort,
+    aiCustomCommands: sanitizeCustomCommands(input.aiCustomCommands),
   }
 }
 
@@ -335,6 +339,7 @@ module.exports = {
   AI_REASONING_EFFORTS,
   MAX_RECENT,
   MAX_OPEN_FOLDERS,
+  MAX_CUSTOM_COMMANDS,
   NUMERIC_LIMITS,
   sanitizeSettings,
   sanitizeState,

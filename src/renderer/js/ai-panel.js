@@ -2,16 +2,35 @@
  * MoDex · AI 写作助手面板（渲染层 v1）
  *
  * 职责：面板三态（closed / open / rail）、模型菜单、历史会话、流式消息渲染、
- * 快捷提问、上下文开关、设置弹窗（API Key / 模型 / 连接测试）。
+ * 快捷提问、上下文开关、设置弹窗（API Key / 模型 / 连接测试）、
+ * AI 指令（内置 + 自定义、/ 命令菜单、指令管理）、回答写回文档（插入 / 追加 / 替换选区）。
  *
  * 安全边界：本模块绝不接触 API Key 明文；所有网络与密钥存储都在主进程，
  * 通过 window.api.ai.* 的 IPC 白名单交互（preload 由主进程侧提供）。
+ * 写回文档只通过 deps.applyAiResult（app.js 校验选区并走 editor 的撤销栈）。
  */
 
-import { $, $$, el, clamp, copyText, makeDragResizer, streamRenderInterval } from './util.js'
+import { $, el, clamp, copyText, makeDragResizer, streamRenderInterval } from './util.js'
 import { icons } from './icons.js'
 import { renderMarkdown } from './markdown.js'
 import { buildSessionSnapshot } from './session-snapshot.js'
+import {
+  BUILTIN_COMMANDS,
+  COMMAND_APPLIES,
+  COMMAND_LABEL_MAX,
+  COMMAND_PROMPT_MAX,
+  COMMAND_SCOPES,
+  MAX_CUSTOM_COMMANDS,
+  buildCommandPrompt,
+  commandAvailability,
+  findCommand,
+  mergeCommands,
+  mergeImported,
+  parseCommandsImport,
+  sanitizeCustomCommands,
+  serializeCommands,
+  stripAnswerChatter,
+} from './ai-commands.js'
 import {
   CONTEXT_WINDOW_IDS as CONTEXT_WINDOW_OPTIONS,
   OUTPUT_TOKEN_PRESETS as MAX_OUTPUT_TOKEN_OPTIONS,
@@ -120,7 +139,8 @@ function humanError(error) {
  * 初始化 AI 面板。
  * deps: {
  *   api, toast, persistSettings, getSettings,
- *   getDocumentContext: () => ({ fileName, content, selectionText, wordCount })
+ *   getDocumentContext: () => ({ fileName, content, selectionText, wordCount }),
+ *   applyAiResult?: (mode: 'insert'|'append'|'replace', text, target?) => { ok, reason? }
  * }
  */
 export function initAiPanel(deps = {}) {
@@ -133,6 +153,7 @@ export function initAiPanel(deps = {}) {
       aiContextWindow: DEFAULT_CONTEXT_WINDOW,
       aiMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
       aiReasoningEffort: DEFAULT_REASONING_EFFORT,
+      aiCustomCommands: [],
     }
   const aiApi = deps.api?.ai || null
   const toast = deps.toast || {}
@@ -170,6 +191,13 @@ export function initAiPanel(deps = {}) {
   const sessionMini = $('#ai-session-list-mini')
   const welcomeStatus = $('#ai-welcome-status')
   const railMark = $('.ai-rail-mark')
+  // 指令相关 DOM
+  const commandListEl = $('#ai-command-list')
+  const commandMenuEl = $('#ai-command-menu')
+  const commandsOpenBtn = $('#ai-commands-open')
+  const commandsOverlay = $('#ai-commands')
+  const commandsBody = $('#ai-commands-body')
+  const commandsClose = $('#ai-commands-close')
 
   let aiAvailable = Boolean(aiApi)
   let models = FALLBACK_MODELS.slice()
@@ -194,6 +222,10 @@ export function initAiPanel(deps = {}) {
   let lastUsageText = ''
   let dragStartWidth = DEFAULT_PANEL_WIDTH
   let destroyed = false
+  // 指令状态：commands = 自定义（settings）+ 内置；commandMenuOpen 为输入框「/」菜单
+  let commands = mergeCommands([])
+  let commandMenuOpen = false
+  let commandMenuTimer = null
 
   // -------------------------------------------------------------------------
   // 小工具
@@ -387,12 +419,6 @@ export function initAiPanel(deps = {}) {
       else contextMeta.textContent = `约 ${wordCount} 字`
     }
 
-    const polishSub = $('[data-quick-polish-sub]')
-    if (polishSub) {
-      polishSub.textContent = selectionText
-        ? `已选 ${selectionText.length} 字`
-        : '先在编辑器中选中文字'
-    }
     updateQuickPrompts()
     updateWelcomeStatus()
     updateComposerPlaceholder(hasDoc, selectionText)
@@ -409,26 +435,488 @@ export function initAiPanel(deps = {}) {
     if (!settings.aiIncludeContext && hasDoc) return
   }
 
-  function updateQuickPrompts() {
+  // -------------------------------------------------------------------------
+  // 指令（内置 + 自定义）
+  // -------------------------------------------------------------------------
+
+  /** 从设置重新加载指令列表（自定义在前）；设置变化后调用 */
+  function reloadCommands() {
+    const custom = sanitizeCustomCommands(currentSettings().aiCustomCommands)
+    commands = mergeCommands(custom)
+  }
+
+  function commandDocState() {
     const doc = docContext()
-    const fileName = doc.fileName || ''
+    const fileName = doc.fileName || (doc.path ? String(doc.path).split(/[\\/]/).pop() : '')
     const selectionText = typeof doc.selectionText === 'string' ? doc.selectionText : ''
-    const canUseDoc = Boolean(fileName && aiAvailable)
-    const summary = $('[data-quick-prompt="summary"]')
-    const outline = $('[data-quick-prompt="outline"]')
-    const polish = $('[data-quick-prompt="polish"]')
-    if (summary) {
-      summary.disabled = !(canUseDoc && hasKey)
-      summary.title = summary.disabled ? '打开文档并配置 API Key 后可用' : '发送时附带当前文档'
+    return { hasDocument: Boolean(fileName && typeof doc.content === 'string'), hasSelection: selectionText.length > 0 }
+  }
+
+  /** 当前状态下指令是否可用；不可用时带中文原因（禁用态 title / 右键菜单 hint） */
+  function commandAvailabilityFor(command) {
+    if (!command) return { ok: false, reason: '指令不存在' }
+    if (!aiAvailable) return { ok: false, reason: 'AI 功能未就绪' }
+    if (!hasKey) return { ok: false, reason: '配置 API Key 后可用' }
+    return commandAvailability(command, commandDocState())
+  }
+
+  /** 内置指令 id → 旧版 data-quick-prompt 别名，保持 e2e 选择器兼容 */
+  const LEGACY_QUICK_ALIAS = Object.freeze({
+    'builtin:summary': 'summary',
+    'builtin:outline': 'outline',
+    'builtin:polish': 'polish',
+  })
+  const COMMAND_ICON = Object.freeze({
+    selection: 'rename',
+    document: 'fileMd',
+    none: 'ai',
+  })
+  const COMMAND_SCOPE_HINT = Object.freeze({
+    selection: '选区',
+    document: '文档',
+    none: '通用',
+  })
+  const COMMAND_APPLY_LABEL = Object.freeze({
+    insert: '插入',
+    replace: '替换',
+    append: '追加',
+    none: '仅回答',
+  })
+
+  /** 欢迎区快捷指令卡片：指令集合/顺序不变时只更新禁用态与副标题，避免每次选区变化都重建 DOM */
+  let renderedCommandKey = ''
+  function renderCommandCards() {
+    if (!commandListEl) return
+    const selectionText = String(docContext().selectionText || '')
+    const key = commands.map((command) => `${command.id}\u0000${command.label}`).join('\u0001')
+    if (key !== renderedCommandKey) {
+      renderedCommandKey = key
+      commandListEl.replaceChildren()
+      for (const command of commands) {
+        const card = el('button', {
+          type: 'button',
+          className: 'ai-quick',
+          dataset: { aiCommand: command.id },
+        })
+        const alias = LEGACY_QUICK_ALIAS[command.id]
+        if (alias) card.dataset.quickPrompt = alias
+        const icon = el('span', {
+          className: `ai-quick-icon${command.builtin ? '' : ' is-custom'}`,
+          html: icons[COMMAND_ICON[command.scope]] || icons.ai,
+          'aria-hidden': 'true',
+        })
+        const sub = el('span', { className: 'ai-quick-sub' })
+        if (command.id === 'builtin:polish') sub.dataset.quickPolishSub = ''
+        card.append(
+          icon,
+          el('span', { className: 'ai-quick-text' }, [
+            el('span', { className: 'ai-quick-title', text: command.label }),
+            sub,
+          ]),
+          el('span', { className: 'ai-quick-arrow', html: icons.chevron, 'aria-hidden': 'true' })
+        )
+        card.addEventListener('click', () => {
+          if (card.disabled) return
+          void runCommand(command.id)
+        })
+        commandListEl.append(card)
+      }
     }
-    if (outline) {
-      outline.disabled = !(canUseDoc && hasKey)
-      outline.title = outline.disabled ? '打开文档并配置 API Key 后可用' : '发送时附带当前文档'
+    // 禁用态 / 提示 / 副标题随文档、选区、Key 状态刷新
+    for (const card of commandListEl.children) {
+      const command = findCommand(commands, card.dataset.aiCommand)
+      if (!command) continue
+      const availability = commandAvailabilityFor(command)
+      card.disabled = !availability.ok
+      card.title = availability.ok ? scopeTitle(command) : availability.reason
+      const sub = card.querySelector('.ai-quick-sub')
+      if (sub) sub.textContent = cardSubtitle(command, selectionText)
     }
-    if (polish) {
-      polish.disabled = !(selectionText && aiAvailable && hasKey)
-      polish.title = polish.disabled ? (selectionText ? '配置 API Key 后可用' : '先在编辑器中选中文字') : '发送时附带选中内容'
+  }
+
+  function scopeTitle(command) {
+    const scope =
+      command.scope === 'selection' ? '附带选中内容' : command.scope === 'document' ? '附带当前文档' : '不附带文档'
+    const apply = COMMAND_APPLY_LABEL[command.apply] || '仅回答'
+    const target = command.apply === 'replace' ? '（可替换选区）' : command.apply === 'insert' ? '（可插入到光标）' : ''
+    return `${scope} · 回答${apply}${target}`
+  }
+
+  function cardSubtitle(command, selectionText) {
+    if (command.id === 'builtin:polish') {
+      return selectionText ? `已选 ${selectionText.length} 字` : '先在编辑器中选中文字'
     }
+    const scope = COMMAND_SCOPE_HINT[command.scope] || '通用'
+    const apply = COMMAND_APPLY_LABEL[command.apply] || '仅回答'
+    return `${scope} · 回答${apply}`
+  }
+
+  function updateQuickPrompts() {
+    // 兼容入口：指令卡片禁用态随文档/选区/Key 变化刷新
+    renderCommandCards()
+  }
+
+  /**
+   * 执行指令：组装消息并发送。
+   * - scope=selection → context 只带选区（selectionOnly），记录选区位置供「替换选区」
+   * - scope=document → 强制附带当前文档
+   * - 用户消息 = 指令 prompt（apply≠none 时已含「只输出正文」约束）
+   */
+  async function runCommand(commandId) {
+    const command = findCommand(commands, commandId)
+    if (!command) {
+      showToast('指令不存在', 'error')
+      return false
+    }
+    const availability = commandAvailabilityFor(command)
+    if (!availability.ok) {
+      showToast(availability.reason, 'info')
+      if (!hasKey && aiAvailable) openSettings()
+      return false
+    }
+    if (activeRequest) {
+      showToast('正在生成上一条回答，请先停止', 'info')
+      return false
+    }
+    if (mode !== 'open') setMode('open', { focus: false })
+    const doc = docContext()
+    const userText = buildCommandPrompt(command)
+    await sendMessage(userText, {
+      commandId: command.id,
+      applyMode: command.apply,
+      forceContext: command.scope === 'document',
+      selectionOnly: command.scope === 'selection',
+      selectionTarget:
+        command.scope === 'selection' && typeof doc.selectionText === 'string'
+          ? selectionTargetFromDoc(doc)
+          : null,
+    })
+    return true
+  }
+
+  /** 把当前选区记录为可校验的替换目标（发送时快照；回答回来时 app.js 会比对原文与文档） */
+  function selectionTargetFromDoc(doc) {
+    const start = Number.isInteger(doc.selectionStart) ? doc.selectionStart : null
+    const end = Number.isInteger(doc.selectionEnd) ? doc.selectionEnd : null
+    return {
+      start,
+      end,
+      text: String(doc.selectionText || ''),
+      // 发送时的文档路径（未命名文档为 null）；回答回来时若已切换文档则拒绝替换
+      path: doc.path || null,
+      fileName: doc.fileName || '',
+    }
+  }
+
+  /** 输入框「/」命令菜单：显示全部指令，当前不可用的禁用并显示原因 */
+  function renderCommandMenu(filter = '') {
+    if (!commandMenuEl) return
+    commandMenuEl.replaceChildren()
+    const keyword = String(filter || '').trim().toLowerCase()
+    const visible = commands.filter((command) => !keyword || command.label.toLowerCase().includes(keyword))
+    if (!visible.length) {
+      commandMenuEl.append(el('li', { className: 'ai-history-empty', text: '没有匹配的指令' }))
+      return
+    }
+    const groups = [
+      ['自定义', visible.filter((command) => !command.builtin)],
+      ['内置', visible.filter((command) => command.builtin)],
+    ]
+    for (const [title, list] of groups) {
+      if (!list.length) continue
+      if (groups.filter(([, items]) => items.length).length > 1) {
+        commandMenuEl.append(el('li', { className: 'ai-cmd-group', text: title }))
+      }
+      for (const command of list) {
+        const availability = commandAvailabilityFor(command)
+        const row = el('li', { className: 'ai-cmd-row', dataset: { aiCommand: command.id } })
+        const button = el('button', {
+          type: 'button',
+          className: 'ai-pop-row',
+          disabled: !availability.ok,
+          title: availability.ok ? scopeTitle(command) : availability.reason,
+        })
+        button.append(
+          el('span', { className: 'ai-pop-icon', html: icons[COMMAND_ICON[command.scope]] || icons.ai }),
+          el('span', { className: 'ai-pop-text' }, [
+            el('span', { className: 'ai-pop-title', text: command.label }),
+            el('span', {
+              className: 'ai-pop-sub',
+              text: availability.ok ? `${COMMAND_SCOPE_HINT[command.scope]} · ${COMMAND_APPLY_LABEL[command.apply]}` : availability.reason,
+            }),
+          ])
+        )
+        row.append(button)
+        row.addEventListener('click', () => {
+          if (!availability.ok) return
+          closeCommandMenu()
+          void runCommand(command.id)
+        })
+        commandMenuEl.append(row)
+      }
+    }
+    const manage = el('li')
+    const manageBtn = el('button', { type: 'button', className: 'ai-pop-row' })
+    manageBtn.append(
+      el('span', { className: 'ai-pop-icon', html: icons.settings }),
+      el('span', { className: 'ai-pop-text' }, [el('span', { className: 'ai-pop-title', text: '管理指令…' })])
+    )
+    manageBtn.addEventListener('click', () => {
+      closeCommandMenu()
+      openCommandsDialog()
+    })
+    manage.append(manageBtn)
+    commandMenuEl.append(manage)
+  }
+
+  function openCommandMenu(filter = '') {
+    if (!commandMenuEl) return
+    closeModelMenu()
+    closeHistory()
+    commandMenuOpen = true
+    commandMenuEl.hidden = false
+    renderCommandMenu(filter)
+    // 贴着输入框上方弹出：textarea 会自动增高，按实际位置定位而不是写死 bottom
+    if (panel && composer) {
+      const panelRect = panel.getBoundingClientRect()
+      const composerRect = composer.closest('.ai-composer-wrap')?.getBoundingClientRect() || composer.getBoundingClientRect()
+      const maxBelow = Math.max(0, panelRect.bottom - composerRect.top - 6)
+      commandMenuEl.style.left = `${Math.max(8, composerRect.left - panelRect.left)}px`
+      commandMenuEl.style.top = 'auto'
+      commandMenuEl.style.bottom = `${Math.max(8, panelRect.bottom - composerRect.top + 4)}px`
+      commandMenuEl.style.maxHeight = `${Math.min(300, Math.max(120, maxBelow))}px`
+    }
+  }
+
+  function closeCommandMenu() {
+    if (!commandMenuEl || !commandMenuOpen) return
+    commandMenuOpen = false
+    commandMenuEl.hidden = true
+  }
+
+  /** 输入框内容变化：以 / 开头（且仅在首行首字）时打开命令菜单，否则关闭 */
+  function syncCommandMenuWithComposer() {
+    if (!composer) return
+    const value = composer.value
+    const match = value.match(/^\/([^\n]*)$/)
+    if (!match) {
+      closeCommandMenu()
+      return
+    }
+    openCommandMenu(match[1])
+  }
+
+  // -------------------------------------------------------------------------
+  // 指令管理弹窗（增删改 / 导入导出）
+  // -------------------------------------------------------------------------
+
+  function customCommands() {
+    return sanitizeCustomCommands(currentSettings().aiCustomCommands)
+  }
+
+  function persistCustomCommands(list) {
+    const cleaned = sanitizeCustomCommands(list)
+    deps.persistSettings?.({ aiCustomCommands: cleaned })
+    reloadCommands()
+    renderCommandCards()
+    return cleaned
+  }
+
+  function openCommandsDialog() {
+    if (!commandsOverlay) return
+    closeModelMenu()
+    closeHistory()
+    closeCommandMenu()
+    commandsOverlay.hidden = false
+    renderCommandsDialog()
+    const label = commandsOverlay.querySelector('#ai-cmd-label')
+    if (label) {
+      try {
+        label.focus({ preventScroll: true })
+      } catch {
+        label.focus()
+      }
+    }
+  }
+
+  function closeCommandsDialog() {
+    if (!commandsOverlay) return
+    commandsOverlay.hidden = true
+    const status = commandsOverlay.querySelector('#ai-commands-status')
+    if (status) {
+      status.hidden = true
+      status.textContent = ''
+    }
+  }
+
+  function setCommandsStatus(message, state = 'info') {
+    const status = commandsOverlay?.querySelector('#ai-commands-status')
+    if (!status) return
+    status.textContent = message || ''
+    status.hidden = !message
+    status.dataset.state = state
+  }
+
+  function readCommandForm() {
+    if (!commandsOverlay) return null
+    const label = commandsOverlay.querySelector('#ai-cmd-label')?.value.trim() || ''
+    const prompt = commandsOverlay.querySelector('#ai-cmd-prompt')?.value.trim() || ''
+    const scope = commandsOverlay.querySelector('#ai-cmd-scope')?.value || 'none'
+    const apply = commandsOverlay.querySelector('#ai-cmd-apply')?.value || 'none'
+    const id = commandsOverlay.querySelector('#ai-cmd-id')?.value || ''
+    return { id, label, prompt, scope, apply }
+  }
+
+  function fillCommandForm(command = null) {
+    if (!commandsOverlay) return
+    const set = (selector, value) => {
+      const node = commandsOverlay.querySelector(selector)
+      if (node) node.value = value
+    }
+    set('#ai-cmd-id', command?.id || '')
+    set('#ai-cmd-label', command?.label || '')
+    set('#ai-cmd-prompt', command?.prompt || '')
+    set('#ai-cmd-scope', COMMAND_SCOPES.includes(command?.scope) ? command.scope : 'selection')
+    set('#ai-cmd-apply', COMMAND_APPLIES.includes(command?.apply) ? command.apply : 'replace')
+  }
+
+  function renderCommandsDialog() {
+    if (!commandsBody) return
+    commandsBody.replaceChildren()
+    const list = customCommands()
+    if (!list.length) {
+      commandsBody.append(
+        el('p', { className: 'ai-commands-empty', text: '还没有自定义指令。在下方填写并「添加指令」，或导入 JSON。' })
+      )
+    }
+    for (const command of list) {
+      const row = el('div', { className: 'ai-cmd-item', dataset: { aiCustomCommand: command.id } })
+      const main = el('div', { className: 'ai-cmd-item-main' })
+      main.append(
+        el('span', { className: 'ai-cmd-item-title', text: command.label }),
+        el('span', {
+          className: 'ai-cmd-item-meta',
+          text: `${COMMAND_SCOPE_HINT[command.scope]} · ${COMMAND_APPLY_LABEL[command.apply]} · ${command.id}`,
+        }),
+        el('span', { className: 'ai-cmd-item-prompt', text: command.prompt })
+      )
+      const actions = el('div', { className: 'ai-cmd-item-actions' })
+      const editBtn = el('button', { type: 'button', className: 'ai-btn ai-btn-ghost', dataset: { cmdEdit: command.id }, text: '编辑' })
+      const deleteBtn = el('button', { type: 'button', className: 'ai-btn ai-btn-danger', dataset: { cmdDelete: command.id }, text: '删除' })
+      editBtn.addEventListener('click', () => {
+        fillCommandForm(command)
+        setCommandsStatus(`正在编辑「${command.label}」，修改后点「保存指令」`, 'info')
+      })
+      deleteBtn.addEventListener('click', () => {
+        persistCustomCommands(customCommands().filter((item) => item.id !== command.id))
+        renderCommandsDialog()
+        setCommandsStatus(`已删除「${command.label}」`, 'success')
+        showToast('已删除指令', 'success')
+      })
+      actions.append(editBtn, deleteBtn)
+      row.append(main, actions)
+      commandsBody.append(row)
+    }
+    if (list.length >= MAX_CUSTOM_COMMANDS) {
+      commandsBody.append(el('p', { className: 'ai-field-hint', text: `已达上限 ${MAX_CUSTOM_COMMANDS} 条，删除后才能继续添加。` }))
+    }
+    fillCommandForm(null)
+  }
+
+  function saveCommandFromForm() {
+    const form = readCommandForm()
+    if (!form) return
+    const label = form.label.slice(0, COMMAND_LABEL_MAX).trim()
+    const prompt = form.prompt.slice(0, COMMAND_PROMPT_MAX).trim()
+    if (!label) {
+      setCommandsStatus('名称不能为空', 'error')
+      return
+    }
+    if (!prompt) {
+      setCommandsStatus('提示词不能为空', 'error')
+      return
+    }
+    if (!COMMAND_SCOPES.includes(form.scope) || !COMMAND_APPLIES.includes(form.apply)) {
+      setCommandsStatus('作用域或回答去向不合法', 'error')
+      return
+    }
+    const list = customCommands()
+    let id = form.id.trim()
+    const editing = Boolean(id && list.some((item) => item.id === id))
+    if (!editing) {
+      // 新增：用 label 派生一个合法 id（非法字符替换为 -，冲突时追加序号）
+      id = label
+        .trim()
+        .replace(/[^A-Za-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40)
+      if (!id || /^[0-9-]+$/.test(id)) id = `cmd-${Date.now().toString(36)}`
+      if (id.startsWith('builtin:')) id = `x-${id}`
+      let unique = id
+      let counter = 2
+      while (list.some((item) => item.id === unique)) {
+        unique = `${id}-${counter}`
+        counter += 1
+      }
+      id = unique.slice(0, 40)
+      if (list.length >= MAX_CUSTOM_COMMANDS) {
+        setCommandsStatus(`自定义指令已达上限 ${MAX_CUSTOM_COMMANDS} 条`, 'error')
+        return
+      }
+      list.push({ id, label, prompt, scope: form.scope, apply: form.apply })
+    } else {
+      const index = list.findIndex((item) => item.id === id)
+      list[index] = { ...list[index], label, prompt, scope: form.scope, apply: form.apply }
+    }
+    const cleaned = persistCustomCommands(list)
+    renderCommandsDialog()
+    setCommandsStatus(editing ? `已保存「${label}」` : `已添加「${label}」`, 'success')
+    showToast(editing ? '已保存指令' : '已添加指令', 'success')
+  }
+
+  function exportCommands() {
+    const text = serializeCommands(customCommands())
+    void copyText(text).then((ok) => {
+      if (ok) {
+        setCommandsStatus(`已复制 ${customCommands().length} 条指令的 JSON，可粘贴到文件保存`, 'success')
+        showToast('指令 JSON 已复制到剪贴板', 'success')
+      } else {
+        setCommandsStatus('复制失败', 'error')
+      }
+    })
+  }
+
+  function importCommandsFromText(text) {
+    const result = parseCommandsImport(text)
+    if (!result.ok) {
+      setCommandsStatus(`导入失败：${result.error}`, 'error')
+      return
+    }
+    if (!result.commands.length) {
+      setCommandsStatus('导入内容里没有合法指令', 'error')
+      return
+    }
+    const merged = mergeImported(customCommands(), result.commands)
+    persistCustomCommands(merged)
+    renderCommandsDialog()
+    const note = result.skipped > 0 ? `，跳过 ${result.skipped} 条非法项` : ''
+    setCommandsStatus(`已导入 ${result.commands.length} 条指令${note}`, 'success')
+    showToast('指令已导入', 'success')
+  }
+
+  function openImportCommands() {
+    if (!commandsOverlay) return
+    const input = commandsOverlay.querySelector('#ai-cmd-import-file')
+    if (!input) return
+    if (typeof input.showPicker === 'function') {
+      try {
+        input.showPicker()
+        return
+      } catch {
+        /* 用户取消或环境不支持，退回 click() */
+      }
+    }
+    input.click()
   }
 
   function updateWelcomeStatus() {
@@ -959,15 +1447,62 @@ export function initAiPanel(deps = {}) {
       body.append(el('span', { className: 'ai-stream-cursor', 'aria-hidden': 'true' }))
     }
     ensureUsage(article, message)
-    const actions = el('div', { className: 'ai-msg-actions' })
-    if (message.content) {
-      const copy = el('button', { type: 'button', className: 'ai-msg-action', dataset: { copy: '' } })
-      copy.innerHTML = `${icons.copy}<span>复制</span>`
-      // 点击统一由 #ai-messages 的委托处理器处理（见 bindEvents），此处不再单独绑定，避免触发两次
-      actions.append(copy)
-    }
-    if (actions.childElementCount) article.append(actions)
+    article.append(buildMessageActions(message))
     return article
+  }
+
+  /**
+   * 回答操作行：复制 / 替换选区 / 插入到光标 / 追加到文末。
+   * 点击统一由 #ai-messages 的事件委托处理（见 bindEvents），此处只挂 data-* 标记。
+   * - 复制：有正文即显示
+   * - 替换选区：仅当本次回答对应一个选区快照（selectionTarget）且去向不是插入/追加
+   *   （会话恢复后快照不落盘，因此历史回答没有此按钮）
+   * - 插入到光标：任何回答都可插入（通用）
+   * - 追加到文末：去向为追加或仅回答时显示
+   * 去向对应的按钮加 ai-msg-action-primary 强调。
+   */
+  function buildMessageActions(message) {
+    const actions = el('div', { className: 'ai-msg-actions' })
+    if (!message.content) return actions
+    const copy = el('button', { type: 'button', className: 'ai-msg-action', dataset: { copy: '' } })
+    copy.innerHTML = `${icons.copy}<span>复制</span>`
+    actions.append(copy)
+    if (message.status === 'error') return actions
+    const canWrite = typeof deps.applyAiResult === 'function'
+    const applyMode = COMMAND_APPLIES.includes(message.applyMode) ? message.applyMode : 'none'
+    const primary = (mode) => `ai-msg-action${applyMode === mode ? ' ai-msg-action-primary' : ''}`
+    if (message.selectionTarget && (applyMode === 'replace' || applyMode === 'none')) {
+      const replace = el('button', {
+        type: 'button',
+        className: primary('replace'),
+        dataset: { applyAi: 'replace' },
+        title: canWrite ? '用回答替换发送时选中的原文（可撤销）' : '当前版本不支持写回文档',
+      })
+      replace.innerHTML = `${icons.rename}<span>替换选区</span>`
+      replace.disabled = !canWrite
+      actions.append(replace)
+    }
+    const insert = el('button', {
+      type: 'button',
+      className: primary('insert'),
+      dataset: { applyAi: 'insert' },
+      title: canWrite ? '在编辑器光标处插入回答正文（可撤销）' : '当前版本不支持写回文档',
+    })
+    insert.innerHTML = `${icons.arrowDown}<span>插入到光标</span>`
+    insert.disabled = !canWrite
+    actions.append(insert)
+    if (applyMode === 'append' || applyMode === 'none') {
+      const append = el('button', {
+        type: 'button',
+        className: primary('append'),
+        dataset: { applyAi: 'append' },
+        title: canWrite ? '把回答正文追加到文档末尾（可撤销）' : '当前版本不支持写回文档',
+      })
+      append.innerHTML = `${icons.plus}<span>追加到文末</span>`
+      append.disabled = !canWrite
+      actions.append(append)
+    }
+    return actions
   }
 
   function updateAssistantMessage(article, message) {
@@ -990,20 +1525,13 @@ export function initAiPanel(deps = {}) {
     if (message.status !== 'streaming') ensureUsage(article, message)
 
     let actions = article.querySelector('.ai-msg-actions')
-    if (message.status !== 'streaming' && message.content) {
-      if (!actions) {
-        actions = el('div', { className: 'ai-msg-actions' })
-      }
-      if (!actions.querySelector('[data-copy]')) {
-        const copy = el('button', { type: 'button', className: 'ai-msg-action', dataset: { copy: '' } })
-        copy.innerHTML = `${icons.copy}<span>复制</span>`
-        // 同上：交给 #ai-messages 的事件委托，避免一次点击复制两次
-        actions.replaceChildren(copy)
-      }
-      if (!actions.isConnected) article.append(actions)
-    } else if (message.status === 'streaming' && actions) {
-      actions.remove()
+    if (message.status === 'streaming') {
+      if (actions) actions.remove()
+      return
     }
+    const fresh = buildMessageActions(message)
+    if (actions) actions.replaceWith(fresh)
+    else if (fresh.childElementCount) article.append(fresh)
   }
 
   // -------------------------------------------------------------------------
@@ -1030,10 +1558,9 @@ export function initAiPanel(deps = {}) {
     if (selectionOnly) {
       const selectionText = String(doc.selectionText || '')
       if (!selectionText.trim()) return undefined
-      return {
-        fileName: doc.fileName || '选中内容',
-        content: selectionText,
-      }
+      // 只带选区：标签注明「选中内容」并附文档名，避免模型把这段当成整篇文档
+      const fileName = doc.fileName ? `选中内容 · ${doc.fileName}` : '选中内容'
+      return { fileName, content: selectionText }
     }
     if (!forceContext && !settings.aiIncludeContext) return undefined
     if (!doc.fileName || typeof doc.content !== 'string' || !doc.content.trim()) return undefined
@@ -1106,6 +1633,8 @@ export function initAiPanel(deps = {}) {
     const messages = buildMessagesForRequest()
     if (!messages.length) return
     const context = buildSendContext(options)
+    const applyMode = COMMAND_APPLIES.includes(options.applyMode) ? options.applyMode : 'none'
+    const command = options.commandId ? findCommand(commands, options.commandId) : null
     const assistantMessage = {
       id: genId('m'),
       role: 'assistant',
@@ -1116,6 +1645,10 @@ export function initAiPanel(deps = {}) {
       createdAt: Date.now(),
       usage: null,
       error: null,
+      // 写回相关（不落盘）：默认去向 + 选区快照；指令名用于消息头角标
+      applyMode,
+      selectionTarget: options.selectionTarget || null,
+      commandId: command?.id || null,
     }
     currentSession.messages.push(assistantMessage)
     currentSession.updatedAt = Date.now()
@@ -1136,6 +1669,9 @@ export function initAiPanel(deps = {}) {
       text: content,
       forceContext: Boolean(options.forceContext),
       selectionOnly: Boolean(options.selectionOnly),
+      commandId: command?.id || null,
+      applyMode,
+      selectionTarget: options.selectionTarget || null,
       renderTimer: null,
       renderPending: false,
       cancelTimer: null,
@@ -1145,6 +1681,9 @@ export function initAiPanel(deps = {}) {
       text: content,
       forceContext: Boolean(options.forceContext),
       selectionOnly: Boolean(options.selectionOnly),
+      commandId: request.commandId,
+      applyMode,
+      selectionTarget: request.selectionTarget,
     }
     setGenerating(true)
     resetComposer()
@@ -1333,7 +1872,41 @@ export function initAiPanel(deps = {}) {
       appendUser: false,
       forceContext: request.forceContext,
       selectionOnly: request.selectionOnly,
+      commandId: request.commandId,
+      applyMode: request.applyMode,
+      selectionTarget: request.selectionTarget,
     })
+  }
+
+  /**
+   * 回答写回文档：找到消息、剥掉围栏/客套，调 deps.applyAiResult。
+   * replace 用消息上的选区快照；insert/append 由 app.js 取当前光标 / 文末。
+   */
+  function applyAnswerToDocument(article, mode) {
+    const messageId = article?.dataset.messageId
+    const message = currentSession?.messages.find((item) => item.id === messageId)
+    if (!message) return
+    if (typeof deps.applyAiResult !== 'function') {
+      showToast('当前版本不支持写回文档', 'error')
+      return
+    }
+    const text = stripAnswerChatter(message.content)
+    if (!text) {
+      showToast('没有可写入的正文', 'info')
+      return
+    }
+    const target = mode === 'replace' ? message.selectionTarget : null
+    if (mode === 'replace' && !target) {
+      showToast('原文选区已不可用，请用「插入到光标」', 'info')
+      return
+    }
+    const result = deps.applyAiResult(mode, text, target)
+    if (result && result.ok) {
+      const label = mode === 'replace' ? '已替换选区' : mode === 'append' ? '已追加到文末' : '已插入到光标处'
+      showToast(`${label} · Ctrl+Z 可撤销`, 'success')
+    } else {
+      showToast(result?.reason || '写入文档失败', 'error')
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1552,14 +2125,55 @@ export function initAiPanel(deps = {}) {
       }
     })
 
-    composer?.addEventListener('input', () => autosizeComposer())
+    composer?.addEventListener('input', () => {
+      autosizeComposer()
+      syncCommandMenuWithComposer()
+    })
     composer?.addEventListener('keydown', (event) => {
       if (event.isComposing || event.keyCode === 229) return
+      // 「/」菜单打开时：↑↓ 选择、Enter 确认、Esc 关闭
+      if (commandMenuOpen && commandMenuEl) {
+        const rows = [...commandMenuEl.querySelectorAll('li.ai-cmd-row:not([disabled]) button:not([disabled])')]
+        const current = commandMenuEl.querySelector('li.ai-cmd-row.is-active button')
+        let index = rows.indexOf(current)
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (!rows.length) return
+          index = event.key === 'ArrowDown' ? (index + 1) % rows.length : (index - 1 + rows.length) % rows.length
+          for (const row of commandMenuEl.querySelectorAll('li.ai-cmd-row')) row.classList.remove('is-active')
+          rows[index].closest('li').classList.add('is-active')
+          rows[index].focus()
+          return
+        }
+        if (event.key === 'Enter' && !event.shiftKey && index >= 0) {
+          event.preventDefault()
+          const row = rows[index].closest('li')
+          row?.click()
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          closeCommandMenu()
+          return
+        }
+      }
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault()
         if (!sendBtn?.hidden) void sendMessage(composer.value)
       }
+      // Backspace 删到开头时同步关闭「/」菜单
+      if (event.key === 'Backspace') {
+        commandMenuTimer = setTimeout(() => syncCommandMenuWithComposer(), 0)
+      }
     })
+    composer?.addEventListener('blur', () => {
+      // 延迟关闭，允许点击菜单项（mousedown 先于 blur 触发 click 前完成）
+      commandMenuTimer = setTimeout(() => {
+        if (commandMenuOpen && document.activeElement !== commandMenuEl?.querySelector('button:focus')) closeCommandMenu()
+      }, 120)
+    })
+    composer?.addEventListener('focus', () => syncCommandMenuWithComposer())
 
     // 拖拽面板左缘调整宽度（320–560，结束持久化）
     if (resizer) {
@@ -1579,24 +2193,46 @@ export function initAiPanel(deps = {}) {
       })
     }
 
-    for (const quick of $$('[data-quick-prompt]')) {
-      quick.addEventListener('click', () => {
-        if (quick.disabled) return
-        const kind = quick.dataset.quickPrompt
-        if (kind === 'summary') {
-          void sendMessage('总结当前文档', { forceContext: true })
-        } else if (kind === 'outline') {
-          void sendMessage('生成文档大纲', { forceContext: true })
-        } else if (kind === 'polish') {
-          const doc = docContext()
-          if (!doc.selectionText) {
-            showToast('请先在编辑器中选中要润色的文字', 'info')
-            return
-          }
-          void sendMessage('润色选中内容', { forceContext: true, selectionOnly: true })
-        }
-      })
-    }
+    // 快捷指令卡片在 renderCommandCards 内各自绑定点击（见指令区块），此处不再按 data-quick-prompt 委托
+
+    commandsOpenBtn?.addEventListener('click', () => openCommandsDialog())
+    commandsClose?.addEventListener('click', () => closeCommandsDialog())
+    commandsOverlay
+      ?.querySelector('#ai-cmd-save')
+      ?.addEventListener('click', () => saveCommandFromForm())
+    commandsOverlay?.querySelector('#ai-cmd-export')?.addEventListener('click', () => exportCommands())
+    commandsOverlay?.querySelector('#ai-cmd-import')?.addEventListener('click', () => openImportCommands())
+    const importFile = commandsOverlay?.querySelector('#ai-cmd-import-file')
+    importFile?.addEventListener('change', async () => {
+      const file = importFile.files?.[0]
+      if (!file) return
+      try {
+        const text = await file.text()
+        importCommandsFromText(text)
+      } catch (error) {
+        setCommandsStatus(`读取文件失败：${error?.message || error}`, 'error')
+      } finally {
+        importFile.value = ''
+      }
+    })
+    commandsOverlay?.querySelector('#ai-cmd-import-paste')?.addEventListener('click', async () => {
+      try {
+        const text = await navigator.clipboard.readText()
+        importCommandsFromText(text)
+      } catch {
+        setCommandsStatus('无法读取剪贴板，请用「导入文件」', 'error')
+      }
+    })
+    commandsOverlay?.addEventListener('click', (event) => {
+      if (event.target === commandsOverlay) closeCommandsDialog()
+    })
+    commandsOverlay?.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeCommandsDialog()
+      }
+    })
 
     messagesEl?.addEventListener('click', (event) => {
       const source = event.target instanceof Element ? event.target : null
@@ -1607,6 +2243,12 @@ export function initAiPanel(deps = {}) {
         const messageId = article?.dataset.messageId
         const message = currentSession?.messages.find((item) => item.id === messageId)
         if (message) void safeCopy(message.content)
+        return
+      }
+      const applyButton = source.closest('[data-apply-ai]')
+      if (applyButton) {
+        if (applyButton.disabled) return
+        applyAnswerToDocument(applyButton.closest('.ai-msg'), applyButton.dataset.applyAi)
         return
       }
       const retryButton = source.closest('[data-retry]')
@@ -1632,6 +2274,12 @@ export function initAiPanel(deps = {}) {
 
     panel?.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return
+      if (commandMenuOpen) {
+        event.preventDefault()
+        event.stopPropagation()
+        closeCommandMenu()
+        return
+      }
       if (modelMenuOpen) {
         event.preventDefault()
         event.stopPropagation()
@@ -1715,6 +2363,7 @@ export function initAiPanel(deps = {}) {
     applyPanelWidth()
     const initialMode = PANEL_MODES.includes(settings.aiPanelMode) ? settings.aiPanelMode : 'closed'
     setMode(initialMode, { persist: false, focus: false })
+    reloadCommands()
     refreshContext()
     updateWelcomeStatus()
     updateQuickPrompts()
@@ -1736,6 +2385,7 @@ export function initAiPanel(deps = {}) {
         /* ignore */
       }
     }
+    if (commandMenuTimer) clearTimeout(commandMenuTimer)
     if (typeof unsubscribeEvent === 'function') {
       try {
         unsubscribeEvent()
@@ -1775,6 +2425,18 @@ export function initAiPanel(deps = {}) {
     refreshContext: () => refreshContext(),
     refreshSessions: () => refreshSessions({ silent: true }),
     openSettings: () => openSettings(),
+    openCommands: () => openCommandsDialog(),
+    /** 当前指令列表（自定义在前、内置在后），供编辑器右键菜单渲染 */
+    getCommands: () => commands.map((command) => ({ ...command })),
+    /** 指令在当前文档状态下是否可用 { ok, reason? } */
+    commandAvailability: (command) => commandAvailabilityFor(command),
+    /** 执行指令（发送消息）；返回是否已发起 */
+    runCommand: (commandId) => runCommand(commandId),
+    /** 从设置重新加载指令列表（设置被外部更新后调用） */
+    reloadCommands: () => {
+      reloadCommands()
+      renderCommandCards()
+    },
     getMode: () => mode,
     get currentSession() {
       return currentSession

@@ -261,6 +261,95 @@ history   = 从最旧开始丢弃消息，直到 estimate ≤ max(0, content - d
 
 `tests/ai-context-budget.test.mjs`（token 估算、窗口/输出限额、effort 回落、消息裁剪、planInput）与 `tests/ai-responses.test.mjs`（请求体字段、预算截断）、`tests/ai-service.test.mjs`（bootstrap 下发、send 读取设置）。
 
+### 3.11 AI 指令与回答写回文档（v1.2）
+
+#### 目标
+
+v1 的 AI 回答只能「复制」，与编辑器之间是单向数据流。v1.2 补上闭环：
+
+1. **回答写回文档**：每条回答带「插入到光标 / 追加到文末」按钮；选区类指令的回答额外带「替换选区」。写入走 `editor.replaceRange()`（`execCommand('insertText')`），**Ctrl+Z 可撤销**。
+2. **AI 指令**：一段预设提示词 + 作用域 + 回答去向。内置 10 条，用户可自定义（最多 40 条），出现在三处：欢迎区快捷卡片、输入框「/」菜单、编辑器右键菜单「AI · …」。
+3. **自定义指令持久化**：`settings.aiCustomCommands`（主进程清洗落盘），支持导入 / 导出 JSON。
+
+#### 指令结构（渲染层 `src/renderer/js/ai-commands.js` 与主进程 `src/main/ai/ai-commands.js` 共享口径，`tests/ai-commands-contract.test.mjs` 守护）
+
+```ts
+interface AiCommand {
+  id: string        // /^[A-Za-z0-9_-]{1,40}$/；内置以 "builtin:" 开头，自定义禁止该前缀
+  label: string     // 1–24 字符
+  prompt: string    // 1–2000 字符
+  scope: 'selection' | 'document' | 'none'      // 发送时附带什么
+  apply: 'insert' | 'replace' | 'append' | 'none' // 回答默认去向（决定哪个按钮高亮 / 是否出现「替换选区」）
+  builtin?: boolean // 仅渲染层内存态标记；设置与导入导出不含该字段
+}
+```
+
+- 内置指令（`BUILTIN_COMMANDS`，顺序即卡片顺序）：润色选中内容（replace）、续写（document→insert）、扩写选中内容（replace）、缩写选中内容（replace）、译成英文（replace）、译成中文（replace）、修正错别字（document→none）、整理为表格（selection→insert）、总结当前文档（document→none）、生成文档大纲（document→none）。
+- `apply ≠ none` 的指令在发送时自动在 prompt 末尾追加「只输出改写后的正文，不要解释、不要加标题或代码围栏」（`OUTPUT_ONLY_SUFFIX`，内置指令已内置该句，不重复追加）。
+- 清洗（`sanitizeCustomCommands`，两端行为一致）：非数组 → `[]`；逐条 `sanitizeCommand`，非法 id / 空 label / 空 prompt 整条丢弃；非法 scope/apply 回落 `none`；按 id 去重保留第一条；剔除 `builtin:` 前缀；上限 40；只保留 `{id,label,prompt,scope,apply}` 五个字段。
+- 导入（`parseCommandsImport`）接受 `{ version: 1, commands: [...] }` 或裸数组；`mergeImported` 同 id 覆盖、新 id 追加、现有顺序在前。导出（`serializeCommands`）只含自定义指令。
+- 可用性（`commandAvailability`）：`scope=selection` 需要选区，`scope=document` 需要文档；渲染层再叠加「AI 可用 / 已配置 Key」。不可用时卡片 / 菜单项禁用并在 title 显示原因。
+
+#### Settings 新增字段
+
+```js
+aiCustomCommands: AiCommand[]   // 默认 []；主进程 state-store 用 ai/ai-commands.js 清洗
+```
+
+#### 发送流程（渲染层）
+
+- 卡片 / 「/」菜单 / 右键菜单 → `aiPanel.runCommand(id)` → `sendMessage(buildCommandPrompt(command), { commandId, applyMode, forceContext: scope==='document', selectionOnly: scope==='selection', selectionTarget })`。
+- 上下文：`scope=document` 强制附带当前文档（`<当前文档 name="示例.md">`）；`scope=selection` **只附带选区**，标签为 `选中内容 · 示例.md`（无文档名时仅 `选中内容`），避免模型把片段当成整篇；`scope=none` 不附带（除非用户已打开「当前文档」开关）。
+- `selectionTarget = { start, end, text, path, fileName }` 是发送时的选区快照，挂在 assistant 消息与 request 上（**不落盘**：`session-snapshot.js` 的字段白名单不含它，恢复历史后没有「替换选区」按钮）。
+- 回答完成后操作行（`buildMessageActions`）：复制（有正文）；替换选区（有 `selectionTarget` 且 apply ∈ {replace, none}）；插入到光标（通用）；追加到文末（apply ∈ {append, none}）。apply 对应的按钮加 `ai-msg-action-primary`。
+- 点击 → `applyAnswerToDocument(article, mode)` → `stripAnswerChatter(message.content)` → `deps.applyAiResult(mode, text, target)`。
+
+#### 写回（app.js `applyAiResult`）
+
+```ts
+applyAiResult(mode: 'insert'|'append'|'replace', text: string, target?: { start, end, text, path })
+  => { ok: true } | { ok: false, reason: string }
+```
+
+- 无文档 → 拒绝；空正文 → 拒绝。
+- `replace`：校验 start/end 在当前文本范围内；`target.path` 与当前文档路径不同（已切换文档）→ 拒绝；`current.slice(start, end) !== target.text`（原文被改）→ 拒绝；通过后 `editor.replaceRange(start, end, text)`。
+- `insert`：取编辑器当前选区（有选区则替换选区，否则在光标处插入）。
+- `append`：`editor.appendToEnd(text)`（原文非空且未以换行结尾时补 `\n\n`）。
+- 预览模式下先切回分栏再写入，让用户看到写入位置。
+- 全部走 `execCommand('insertText')` 保留原生撤销栈；失败回退 `setRangeText` + 派发 `input`（走正常的 dirty / 自动保存链路）。
+
+#### `stripAnswerChatter`（写回前剥离包装）
+
+1. `stripAnswerWrapper`：剥掉整体 ``` 围栏（`^```lang\n…\n```$`）与首尾空白，CRLF → LF；正文内部的围栏不动。
+2. 首行若 ≤40 字、以冒号结尾、以「好的 / 以下是 / 这是 / 下面是 / Sure / Here is / Below」等开头且不是标题 / 列表 → 去掉；末行若 ≤60 字、以「希望 / 如果需要 / 如需 / 以上 / Note / Hope」开头且不是标题 → 去掉。保守策略：单行内容不动。
+
+#### 渲染层 DOM（e2e 依赖）
+
+```
+#ai-command-list              欢迎区快捷卡片容器（替代原来写死的三张卡）
+  button.ai-quick[data-ai-command="<id>"]  卡片；内置 summary/outline/polish 额外带旧版 data-quick-prompt 别名
+  .ai-quick-title / .ai-quick-sub（polish 的副标题带 data-quick-polish-sub）
+#ai-commands-open             输入框工具条「AI 指令」按钮 → 打开管理弹窗
+#ai-command-menu.ai-popover   输入框「/」菜单；li.ai-cmd-row[data-ai-command] > button.ai-pop-row；li.ai-cmd-group 分组标题；末项「管理指令…」
+#ai-commands                  指令管理弹窗（.ai-modal-backdrop）
+  #ai-commands-body           自定义指令列表：.ai-cmd-item[data-ai-custom-command]（编辑 [data-cmd-edit] / 删除 [data-cmd-delete]）
+  #ai-cmd-id（hidden）/ #ai-cmd-label / #ai-cmd-prompt / #ai-cmd-scope / #ai-cmd-apply
+  #ai-cmd-save / #ai-cmd-import / #ai-cmd-import-file / #ai-cmd-import-paste / #ai-cmd-export / #ai-commands-close / #ai-commands-status
+回答操作行：.ai-msg-actions 内 button[data-apply-ai="replace|insert|append"]
+编辑器右键菜单（#context-menu）：原生「剪切 / 复制 / 粘贴 / 全选 / 查找」+「AI · <label>」（data-icon ai，不可用项 disabled）+「AI · 打开面板」
+```
+
+- 「/」菜单：输入框内容匹配 `^\/([^\n]*)$` 时打开，按 label 关键字过滤；↑↓ 选择、Enter 执行、Esc 关闭；失焦 120ms 后关闭；位置按输入框实际 rect 贴在上方。
+- 编辑器右键菜单替换 textarea 默认菜单（与侧栏 / 应用菜单一致的自绘菜单），原生编辑命令走 `runMenuCommand`。
+
+#### e2e 断言（`src/main/e2e.js` 9.6b，mock 服务新增 `isCommand` 剧本）
+
+卡片数量与别名 / 自定义指令持久化清洗 / 「/」菜单过滤 / 选区指令只附带选中内容（`contextName` 以「选中内容」开头且 `contextChars` 等于选区长度）/ 替换选区写回并剥离围栏与客套 / Ctrl+Z 可撤销 / 插入到光标 / 编辑器右键菜单列出指令与禁用态 / 指令管理弹窗添加并同步 / 清理恢复。mock 对含「只输出改写后的正文」的请求返回带 ``` 围栏与客套首尾的固定正文，用于验证剥离；`/__last-request` 额外记录 `isCommand / contextName / contextChars`。
+
+#### 单测
+
+`tests/ai-commands.test.mjs`（内置指令完整性、清洗、合并、可用性、导入导出、剥离）、`tests/ai-commands-contract.test.mjs`（两端常量与清洗行为一致）、`tests/state-store.test.mjs`（`aiCustomCommands` 默认 / 清洗 / 上限）。
+
 ## 4. 渲染层 UI 契约（renderer-dev 实现）
 
 ### 4.1 DOM 必须存在的 id / data 属性（e2e 依赖，不可改名）

@@ -20,6 +20,7 @@ import {
   pushRecent,
   MAX_RECENT,
   MAX_OPEN_FOLDERS,
+  MAX_CUSTOM_COMMANDS,
   PREVIEW_STYLES,
   AI_MODELS,
   AI_PANEL_MODES,
@@ -210,6 +211,41 @@ test('sanitizeSettings：AI 生成参数（上下文窗口/最大输出/思考�
   assert.equal(sanitizeSettings({ aiMaxOutputTokens: 1 }).aiMaxOutputTokens, 1024)
   assert.equal(sanitizeSettings({ aiMaxOutputTokens: 16384.6 }).aiMaxOutputTokens, 16385)
   assert.equal(sanitizeSettings({ aiMaxOutputTokens: 'abc' }).aiMaxOutputTokens, 8192)
+})
+
+test('sanitizeSettings：自定义 AI 指令默认空、清洗非法项、剔除 builtin 前缀、上限 40', () => {
+  const defaults = sanitizeSettings({})
+  assert.deepEqual(defaults.aiCustomCommands, [])
+  // 非数组回落空
+  assert.deepEqual(sanitizeSettings({ aiCustomCommands: 'nope' }).aiCustomCommands, [])
+  assert.deepEqual(sanitizeSettings({ aiCustomCommands: { id: 'x' } }).aiCustomCommands, [])
+
+  const result = sanitizeSettings({
+    aiCustomCommands: [
+      { id: 'mine', label: '我的指令', prompt: '做点什么', scope: 'selection', apply: 'replace', extra: 'dropped' },
+      { id: 'mine', label: '重复', prompt: 'dup' },
+      { id: 'builtin:polish', label: '伪装内置', prompt: 'x' },
+      { id: 'bad id', label: 'bad', prompt: 'x' },
+      { id: 'fallback', label: '枚举回落', prompt: 'p', scope: 'weird', apply: 'weird' },
+      null,
+    ],
+  }).aiCustomCommands
+  assert.deepEqual(
+    result.map((command) => command.id),
+    ['mine', 'fallback']
+  )
+  // 清洗后只保留契约字段，不透传 extra
+  assert.deepEqual(Object.keys(result[0]).sort(), ['apply', 'id', 'label', 'prompt', 'scope'])
+  assert.equal(result[0].scope, 'selection')
+  assert.equal(result[0].apply, 'replace')
+  assert.equal(result[1].scope, 'none')
+  assert.equal(result[1].apply, 'none')
+
+  const many = Array.from({ length: 60 }, (_, index) => ({ id: `c${index}`, label: `C${index}`, prompt: 'p' }))
+  assert.equal(sanitizeSettings({ aiCustomCommands: many }).aiCustomCommands.length, MAX_CUSTOM_COMMANDS)
+  // 深拷贝：修改返回值不应影响 DEFAULT_SETTINGS
+  defaults.aiCustomCommands.push({ id: 'x', label: 'x', prompt: 'x' })
+  assert.deepEqual(sanitizeSettings({}).aiCustomCommands, [])
 })
 
 test('StateStore：AI 设置持久化', async (t) => {

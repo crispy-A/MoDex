@@ -1636,6 +1636,330 @@ async function runE2E({ win, cli, paths }) {
         aiSettingsPersisted
       )
 
+      // 9.6b AI 指令：快捷卡片由指令列表渲染（含内置 10 条），自定义指令可持久化并出现在卡片 / 右键菜单
+      const commandCards = await run(
+        'ai-command-cards',
+        `const cards = [...document.querySelectorAll('#ai-command-list [data-ai-command]')];
+         return {
+           total: cards.length,
+           ids: cards.map((card) => card.dataset.aiCommand),
+           legacyAliases: cards.filter((card) => card.dataset.quickPrompt).map((card) => card.dataset.quickPrompt),
+           disabledCount: cards.filter((card) => card.disabled).length,
+         }`
+      )
+      assert(
+        '欢迎区快捷卡片按指令列表渲染（内置 10 条，旧 data-quick-prompt 别名保留）',
+        commandCards &&
+          commandCards.total >= 10 &&
+          commandCards.ids.includes('builtin:polish') &&
+          commandCards.ids.includes('builtin:translate-en') &&
+          ['summary', 'outline', 'polish'].every((alias) => commandCards.legacyAliases.includes(alias)),
+        commandCards && { total: commandCards.total, aliases: commandCards.legacyAliases }
+      )
+
+      // 自定义指令：通过设置持久化（主进程清洗）→ 卡片与「/」菜单同步出现
+      const customCommandSaved = await run(
+        'ai-custom-command-save',
+        `const persisted = await window.__qm.setAiCustomCommands([
+             { id: 'e2e-formal', label: '改成正式语气', prompt: '把下面的文字改成正式、简洁的商务语气，保留原意。', scope: 'selection', apply: 'replace' },
+             { id: 'builtin:polish', label: '伪装内置', prompt: 'x' },
+             { id: 'bad id', label: 'bad', prompt: 'x' },
+           ]);
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const cards = [...document.querySelectorAll('#ai-command-list [data-ai-command]')];
+         return {
+           persisted: persisted.map((command) => command.id),
+           cardIds: cards.map((card) => card.dataset.aiCommand),
+           firstCardLabel: cards[0] ? cards[0].querySelector('.ai-quick-title').textContent : '',
+         }`
+      )
+      assert(
+        '自定义指令持久化并清洗（剔除非法/伪装内置），卡片里自定义排在最前',
+        customCommandSaved &&
+          customCommandSaved.persisted.length === 1 &&
+          customCommandSaved.persisted[0] === 'e2e-formal' &&
+          customCommandSaved.cardIds[0] === 'e2e-formal' &&
+          customCommandSaved.firstCardLabel === '改成正式语气',
+        customCommandSaved
+      )
+
+      const slashMenu = await run(
+        'ai-slash-menu',
+        `const composer = document.getElementById('ai-composer');
+         composer.focus();
+         composer.value = '/正式';
+         composer.dispatchEvent(new Event('input', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const menu = document.getElementById('ai-command-menu');
+         const rows = menu ? [...menu.querySelectorAll('li.ai-cmd-row[data-ai-command]')] : [];
+         const state = {
+           visible: !!menu && !menu.hidden,
+           ids: rows.map((row) => row.dataset.aiCommand),
+         };
+         // Esc 关闭菜单并清空输入，不影响后续用例
+         composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+         composer.value = '';
+         composer.dispatchEvent(new Event('input', { bubbles: true }));
+         return state`
+      )
+      assert(
+        '输入框「/」按关键字过滤指令菜单（自定义命中）',
+        slashMenu && slashMenu.visible === true && slashMenu.ids.length === 1 && slashMenu.ids[0] === 'e2e-formal',
+        slashMenu
+      )
+
+      // 选区 + 指令 → 「替换选区」把剥掉围栏/客套后的正文写回编辑器（可撤销）
+      const replaceSelectionFlow = await run(
+        'ai-replace-selection',
+        `const editor = document.getElementById('editor');
+         const before = editor.value;
+         const needle = '苟且';
+         const start = before.indexOf(needle);
+         editor.focus();
+         editor.setSelectionRange(start, start + needle.length);
+         editor.dispatchEvent(new Event('select', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const card = document.querySelector('#ai-command-list [data-ai-command="e2e-formal"]');
+         const cardDisabled = card ? card.disabled : null;
+         if (card && !card.disabled) card.click();
+         const startedAt = Date.now();
+         let reply = null;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 200));
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           const last = articles[articles.length - 1];
+           if (last && last.dataset.status !== 'streaming') {
+             reply = {
+               status: last.dataset.status,
+               actions: [...last.querySelectorAll('[data-apply-ai]')].map((button) => button.dataset.applyAi),
+               text: last.textContent || '',
+             };
+             break;
+           }
+         }
+         const replaceBtn = reply ? [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')].pop().querySelector('[data-apply-ai="replace"]') : null;
+         if (replaceBtn) replaceBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const afterReplace = editor.value;
+         // Ctrl+Z 撤销写回：走的是 execCommand insertText，必须能一步回到原文
+         document.execCommand('undo');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const afterUndo = editor.value;
+         // 重新执行替换（再点一次按钮），供「插入到光标」用例在已知状态上继续
+         if (replaceBtn) replaceBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         return {
+           cardDisabled,
+           reply,
+           replaceBtnFound: !!replaceBtn,
+           after: afterReplace,
+           replaced: afterReplace.slice(start, start + needle.length) !== needle && afterReplace.includes('路面的光被拉成细线，像一串没说完的话。'),
+           noWrapper: !afterReplace.includes('好的，以下是') && !afterReplace.includes('希望对你有帮助') && !afterReplace.includes('\`\`\`markdown'),
+           undoWorked: afterUndo === before,
+           dirty: document.getElementById('app').dataset.dirty,
+         }`
+      )
+      const lastCommandRequest = await readMockLastRequest()
+      assert(
+        '选区指令发送时只附带选中内容（上下文=选中内容 · 文档名，内容长度=选区），回答带「替换选区」按钮',
+        replaceSelectionFlow &&
+          replaceSelectionFlow.cardDisabled === false &&
+          replaceSelectionFlow.reply &&
+          replaceSelectionFlow.reply.status === 'done' &&
+          replaceSelectionFlow.reply.actions.includes('replace') &&
+          lastCommandRequest &&
+          lastCommandRequest.isCommand === true &&
+          lastCommandRequest.hasContext === true &&
+          /^选中内容/.test(lastCommandRequest.contextName || '') &&
+          /示例\.md$/.test(lastCommandRequest.contextName || '') &&
+          lastCommandRequest.contextChars === 2,
+        {
+          cardDisabled: replaceSelectionFlow && replaceSelectionFlow.cardDisabled,
+          reply: replaceSelectionFlow && replaceSelectionFlow.reply && { status: replaceSelectionFlow.reply.status, actions: replaceSelectionFlow.reply.actions },
+          request: lastCommandRequest && { isCommand: lastCommandRequest.isCommand, contextName: lastCommandRequest.contextName, contextChars: lastCommandRequest.contextChars },
+        }
+      )
+      assert(
+        '「替换选区」写回编辑器：剥掉围栏与客套，原文被替换，文档标记为未保存',
+        replaceSelectionFlow &&
+          replaceSelectionFlow.replaceBtnFound === true &&
+          replaceSelectionFlow.replaced === true &&
+          replaceSelectionFlow.noWrapper === true &&
+          replaceSelectionFlow.dirty === 'true' &&
+          replaceSelectionFlow.undoWorked === true,
+        replaceSelectionFlow && {
+          replaced: replaceSelectionFlow.replaced,
+          noWrapper: replaceSelectionFlow.noWrapper,
+          undoWorked: replaceSelectionFlow.undoWorked,
+          dirty: replaceSelectionFlow.dirty,
+          sample: String(replaceSelectionFlow.after || '').slice(0, 120),
+        }
+      )
+
+      // 插入到光标：同一条回答也有「插入到光标」按钮；先撤销替换回到原文，在光标处插入后再次撤销
+      const insertAtCursorFlow = await run(
+        'ai-insert-at-cursor',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         document.execCommand('undo');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const base = editor.value;
+         const needle = '苟且';
+         const start = base.indexOf(needle);
+         editor.setSelectionRange(start, start);
+         const last = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')].pop();
+         const insertBtn = last ? last.querySelector('[data-apply-ai="insert"]') : null;
+         if (insertBtn) insertBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const afterInsert = editor.value;
+         document.execCommand('undo');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         return {
+           baseHasNeedle: start >= 0,
+           insertBtnFound: !!insertBtn,
+           inserted: afterInsert.slice(start, start + 20).startsWith('路面的光被拉成细线'),
+           suffixKept: afterInsert.endsWith(base.slice(start)),
+           prefixKept: afterInsert.slice(0, start) === base.slice(0, start),
+           undoWorked: editor.value === base,
+         }`
+      )
+      assert(
+        '「插入到光标」在光标处写入正文（前后文不变），Ctrl+Z 可撤销',
+        insertAtCursorFlow &&
+          insertAtCursorFlow.baseHasNeedle === true &&
+          insertAtCursorFlow.insertBtnFound === true &&
+          insertAtCursorFlow.inserted === true &&
+          insertAtCursorFlow.prefixKept === true &&
+          insertAtCursorFlow.suffixKept === true &&
+          insertAtCursorFlow.undoWorked === true,
+        insertAtCursorFlow
+      )
+
+      // 编辑器右键菜单含 AI 指令项，可直接触发指令
+      const editorContextMenu = await run(
+        'ai-editor-context-menu',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         editor.setSelectionRange(0, 0);
+         const items = [];
+         const fake = { preventDefault() {}, clientX: 60, clientY: 120 };
+         // 通过真实 contextmenu 事件触发（app.js 在 #editor 上监听）
+         editor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 120 }));
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const menu = document.getElementById('context-menu');
+         const rows = menu ? [...menu.querySelectorAll('.ctx-item')] : [];
+         const labels = rows.map((row) => (row.querySelector('.ctx-label') || {}).textContent || '');
+         const formal = rows.find((row) => (row.querySelector('.ctx-label') || {}).textContent === 'AI · 改成正式语气');
+         const formalDisabled = formal ? formal.disabled : null;
+         // 点「全选」后编辑器必须仍是焦点元素：菜单项不能抢焦点，否则剪切/粘贴等原生命令会落到按钮上
+         // （用「全选」而非「粘贴」：不改文档内容，验证同样的焦点行为）
+         const copyRow = rows.find((row) => (row.querySelector('.ctx-label') || {}).textContent === '全选');
+         const editorFocusedBefore = document.activeElement && document.activeElement.id === 'editor';
+         if (copyRow) {
+           copyRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+           copyRow.click();
+         }
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         const editorFocusedAfter = document.activeElement && document.activeElement.id === 'editor';
+         const menuClosedBySelect = !menu || menu.hidden;
+         // Esc 关闭（若菜单仍开着）
+         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         return {
+           visible: !!menu && !menu.hidden,
+           labels,
+           formalDisabled,
+           editorFocusedBefore,
+           editorFocusedAfter,
+           menuClosedBySelect,
+           closed: !menu || menu.hidden,
+         }`
+      )
+      assert(
+        '编辑器右键菜单列出 AI 指令（无选区时选区类指令禁用）',
+        editorContextMenu &&
+          editorContextMenu.labels.includes('AI · 改成正式语气') &&
+          editorContextMenu.labels.some((label) => label === 'AI · 总结当前文档') &&
+          editorContextMenu.labels.includes('AI · 打开面板') &&
+          editorContextMenu.formalDisabled === true &&
+          editorContextMenu.closed === true,
+        editorContextMenu && { labels: editorContextMenu.labels, formalDisabled: editorContextMenu.formalDisabled }
+      )
+      assert(
+        '右键菜单项不抢焦点：点「全选」后编辑器仍持有焦点，菜单关闭',
+        editorContextMenu &&
+          editorContextMenu.editorFocusedBefore === true &&
+          editorContextMenu.editorFocusedAfter === true &&
+          editorContextMenu.menuClosedBySelect === true,
+        editorContextMenu && {
+          before: editorContextMenu.editorFocusedBefore,
+          after: editorContextMenu.editorFocusedAfter,
+          menuClosedBySelect: editorContextMenu.menuClosedBySelect,
+        }
+      )
+
+      // 指令管理弹窗：添加自定义指令（表单 → 保存 → 列表与设置同步）
+      const commandDialogFlow = await run(
+        'ai-commands-dialog',
+        `document.getElementById('ai-commands-open').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const overlay = document.getElementById('ai-commands');
+         const open = !!overlay && !overlay.hidden;
+         const beforeCount = document.querySelectorAll('#ai-commands-body [data-ai-custom-command]').length;
+         document.getElementById('ai-cmd-label').value = '转成要点';
+         document.getElementById('ai-cmd-prompt').value = '把下面的内容改写成 3 条要点。';
+         document.getElementById('ai-cmd-scope').value = 'document';
+         document.getElementById('ai-cmd-apply').value = 'none';
+         document.getElementById('ai-cmd-save').click();
+         await new Promise((resolve) => setTimeout(resolve, 450));
+         const settings = await window.api.saveSettings({});
+         const afterCount = document.querySelectorAll('#ai-commands-body [data-ai-custom-command]').length;
+         const cardIds = [...document.querySelectorAll('#ai-command-list [data-ai-command]')].map((card) => card.dataset.aiCommand);
+         const cardTitles = [...document.querySelectorAll('#ai-command-list .ai-quick-title')].map((node) => node.textContent);
+         document.getElementById('ai-commands-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         return {
+           open,
+           beforeCount,
+           afterCount,
+           persisted: settings.aiCustomCommands.map((command) => ({ id: command.id, label: command.label, scope: command.scope, apply: command.apply })),
+           cardIds,
+           cardTitles,
+           closed: document.getElementById('ai-commands').hidden,
+         }`
+      )
+      assert(
+        '指令管理弹窗可添加自定义指令并同步到设置与快捷卡片',
+        commandDialogFlow &&
+          commandDialogFlow.open === true &&
+          commandDialogFlow.beforeCount === 1 &&
+          commandDialogFlow.afterCount === 2 &&
+          commandDialogFlow.persisted.some((command) => command.label === '转成要点' && command.scope === 'document' && command.apply === 'none') &&
+          commandDialogFlow.cardTitles.includes('转成要点') &&
+          commandDialogFlow.cardTitles[0] !== undefined &&
+          commandDialogFlow.cardIds.length >= 11 &&
+          commandDialogFlow.closed === true,
+        commandDialogFlow && { persisted: commandDialogFlow.persisted, cardTitles: commandDialogFlow.cardTitles.slice(0, 3) }
+      )
+
+      // 清理：移除测试用自定义指令，避免影响后续截图与断言；文档已通过 Ctrl+Z 恢复原文
+      const commandCardsCleanup = await run(
+        'ai-commands-cleanup',
+        `await window.__qm.setAiCustomCommands([]);
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const editor = document.getElementById('editor');
+         const count = document.querySelectorAll('#ai-command-list [data-ai-command]').length;
+         return {
+           count,
+           docRestored: !editor.value.includes('路面的光被拉成细线，像一串没说完的话。') && editor.value.includes('苟且'),
+         }`
+      )
+      assert(
+        '清理自定义指令后快捷卡片回到内置列表；示例文档已恢复原文',
+        commandCardsCleanup && commandCardsCleanup.count >= 10 && commandCardsCleanup.docRestored === true,
+        commandCardsCleanup
+      )
+
       // 窄窗口：面板应从 dock 切换为 overlay，且无横向溢出
       const originalAiBounds = win.getContentBounds()
       win.setContentSize(900, 600)

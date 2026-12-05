@@ -274,6 +274,7 @@
 
         <div id="ai-model-menu" class="ai-popover" role="menu" aria-label="选择模型" hidden></div>
         <div id="ai-history-popover" class="ai-popover ai-history-popover" role="dialog" aria-label="历史对话" hidden></div>
+        <div id="ai-command-menu" class="ai-popover ai-command-popover" role="menu" aria-label="AI 指令" hidden></div>
 
         <div class="ai-body">
           <div id="ai-context-bar">
@@ -298,32 +299,7 @@
                 <h2>开始和 AI 一起写作</h2>
                 <p>总结、润色、续写或生成大纲。AI 结果仅供参考，重要内容请核对原文。</p>
               </div>
-              <div class="ai-quick-list">
-                <button class="ai-quick" type="button" data-quick-prompt="summary">
-                  <span class="ai-quick-icon" data-icon="fileMd" aria-hidden="true"></span>
-                  <span class="ai-quick-text">
-                    <span class="ai-quick-title">总结当前文档</span>
-                    <span class="ai-quick-sub">提炼要点、结论与待办</span>
-                  </span>
-                  <span class="ai-quick-arrow" data-icon="chevron" aria-hidden="true"></span>
-                </button>
-                <button class="ai-quick" type="button" data-quick-prompt="outline">
-                  <span class="ai-quick-icon" data-icon="list" aria-hidden="true"></span>
-                  <span class="ai-quick-text">
-                    <span class="ai-quick-title">生成文档大纲</span>
-                    <span class="ai-quick-sub">根据现有内容补全结构</span>
-                  </span>
-                  <span class="ai-quick-arrow" data-icon="chevron" aria-hidden="true"></span>
-                </button>
-                <button class="ai-quick" type="button" data-quick-prompt="polish">
-                  <span class="ai-quick-icon" data-icon="rename" aria-hidden="true"></span>
-                  <span class="ai-quick-text">
-                    <span class="ai-quick-title">润色选中内容</span>
-                    <span class="ai-quick-sub" data-quick-polish-sub>先在编辑器中选中文字</span>
-                  </span>
-                  <span class="ai-quick-arrow" data-icon="chevron" aria-hidden="true"></span>
-                </button>
-              </div>
+              <div id="ai-command-list" class="ai-quick-list" aria-label="快捷指令"></div>
               <div id="ai-session-list-mini" class="ai-session-mini" hidden></div>
               <p id="ai-welcome-status" class="ai-welcome-status" hidden></p>
             </div>
@@ -348,6 +324,15 @@
                     aria-label="引用当前文档"
                   >
                     <span data-icon="fileMd"></span>
+                  </button>
+                  <button
+                    class="ai-tool-btn"
+                    id="ai-commands-open"
+                    type="button"
+                    title="AI 指令（输入 / 快速调用）"
+                    aria-label="AI 指令"
+                  >
+                    <span data-icon="list"></span>
                   </button>
                 </div>
                 <div class="ai-composer-tools-right">
@@ -489,6 +474,75 @@
             <button class="ai-btn ai-btn-danger" id="ai-key-clear" type="button" hidden>清除密钥</button>
             <span class="ai-foot-spacer"></span>
             <button class="ai-btn ai-btn-primary" id="ai-key-save" type="button">保存并验证</button>
+          </footer>
+        </div>
+      </div>
+
+      <!-- AI 指令管理弹窗：自定义指令的增删改与导入导出 -->
+      <div id="ai-commands" class="ai-modal-backdrop" hidden>
+        <div class="ai-modal ai-modal-wide" role="dialog" aria-modal="true" aria-labelledby="ai-commands-title">
+          <header class="ai-modal-head">
+            <div>
+              <h2 id="ai-commands-title">AI 指令</h2>
+              <p>自定义指令与内置指令会出现在快捷卡片、输入框「/」菜单和编辑器右键菜单中。指令只保存在本机。</p>
+            </div>
+            <button class="ai-icon-btn" id="ai-commands-close" type="button" title="关闭" aria-label="关闭 AI 指令">
+              <span data-icon="close"></span>
+            </button>
+          </header>
+
+          <div id="ai-commands-body" class="ai-commands-body"></div>
+
+          <div class="ai-settings-form ai-command-form">
+            <input id="ai-cmd-id" type="hidden" />
+            <div class="ai-field">
+              <label for="ai-cmd-label">名称</label>
+              <div class="ai-input-wrap">
+                <input id="ai-cmd-label" type="text" maxlength="24" placeholder="例如：改成正式语气" autocomplete="off" />
+              </div>
+            </div>
+            <div class="ai-field">
+              <label for="ai-cmd-prompt">提示词</label>
+              <div class="ai-input-wrap ai-input-wrap-area">
+                <textarea
+                  id="ai-cmd-prompt"
+                  rows="4"
+                  maxlength="2000"
+                  placeholder="例如：把下面的文字改成正式、简洁的商务语气，保留原意。"
+                  spellcheck="false"
+                ></textarea>
+              </div>
+              <p class="ai-field-hint">作用域为「选区 / 文档」时会自动附带对应内容；回答去向为「替换 / 插入 / 追加」时会自动要求模型只输出正文。</p>
+            </div>
+            <div class="ai-field-row">
+              <div class="ai-field">
+                <label for="ai-cmd-scope">作用域</label>
+                <select id="ai-cmd-scope" class="ai-select">
+                  <option value="selection">选区（需要先选中文字）</option>
+                  <option value="document">当前文档</option>
+                  <option value="none">不附带内容</option>
+                </select>
+              </div>
+              <div class="ai-field">
+                <label for="ai-cmd-apply">回答去向</label>
+                <select id="ai-cmd-apply" class="ai-select">
+                  <option value="replace">替换选区</option>
+                  <option value="insert">插入到光标</option>
+                  <option value="append">追加到文末</option>
+                  <option value="none">仅回答</option>
+                </select>
+              </div>
+            </div>
+            <p id="ai-commands-status" class="ai-settings-status" hidden></p>
+          </div>
+
+          <footer class="ai-modal-foot">
+            <input id="ai-cmd-import-file" type="file" accept=".json,application/json" hidden />
+            <button class="ai-btn ai-btn-ghost" id="ai-cmd-import" type="button" title="从 JSON 文件导入">导入文件</button>
+            <button class="ai-btn ai-btn-ghost" id="ai-cmd-import-paste" type="button" title="从剪贴板读取 JSON 导入">从剪贴板导入</button>
+            <button class="ai-btn ai-btn-ghost" id="ai-cmd-export" type="button" title="把自定义指令复制为 JSON">导出（复制 JSON）</button>
+            <span class="ai-foot-spacer"></span>
+            <button class="ai-btn ai-btn-primary" id="ai-cmd-save" type="button">添加 / 保存指令</button>
           </footer>
         </div>
       </div>

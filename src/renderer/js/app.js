@@ -58,6 +58,7 @@ const DEFAULT_SETTINGS = {
   aiContextWindow: DEFAULT_CONTEXT_WINDOW,
   aiMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
   aiReasoningEffort: DEFAULT_REASONING_EFFORT,
+  aiCustomCommands: [],
 }
 const MAX_ROOTS = 12
 const VIEW_NAMES = { edit: '编辑', split: '分栏', preview: '预览' }
@@ -652,20 +653,105 @@ function resetToWelcome() {
   updateDocUi()
 }
 
-/** 提供给 AI 面板的当前文档上下文（文件名 / 全文 / 选区 / 字数） */
+/** 提供给 AI 面板的当前文档上下文（文件名 / 全文 / 选区 / 字数 / 选区位置） */
 function getAiDocumentContext() {
   const textarea = $('#editor')
-  const selectionText =
-    state.doc && textarea
-      ? textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)
-      : ''
+  const selectionStart = state.doc && textarea ? textarea.selectionStart : 0
+  const selectionEnd = state.doc && textarea ? textarea.selectionEnd : 0
+  const selectionText = state.doc && textarea ? textarea.value.slice(selectionStart, selectionEnd) : ''
   return {
     fileName: state.doc?.fileName || '',
     path: state.doc?.path || null,
     content: state.doc?.content || '',
     selectionText,
+    selectionStart,
+    selectionEnd,
     wordCount: state.doc ? state.wordCount : 0,
   }
+}
+
+/**
+ * 把 AI 回答写回文档（插入到光标 / 追加到文末 / 替换选区）。
+ * - 走 editor.replaceRange（execCommand insertText），保留原生撤销栈， Ctrl+Z 可回退
+ * - 预览模式下编辑器不可见：先切回分栏，让用户看到写入位置
+ * - replace 选区时若文档已被用户改动（start/end 之外的内容变化不影响，只校验选中文本仍一致），则拒绝并提示
+ * @param {'insert'|'append'|'replace'} mode
+ * @param {string} text 已剥离围栏/客套的正文
+ * @param {{ start?: number, end?: number, text?: string }} [target] replace 时必传：发送时记录的选区
+ * @returns {{ ok: boolean, reason?: string }}
+ */
+function applyAiResult(mode, text, target = null) {
+  if (!state.doc) return { ok: false, reason: '请先打开或新建一个文档' }
+  const content = String(text ?? '')
+  if (!content) return { ok: false, reason: '没有可写入的内容' }
+  if (mode === 'replace') {
+    const start = Number(target?.start)
+    const end = Number(target?.end)
+    const current = editor.getContent()
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > current.length || start > end) {
+      return { ok: false, reason: '原文选区已失效，请重新选择后再试' }
+    }
+    // 发送时记录了文档路径：期间切换到其它文档就不把回答写进去（未命名 → 保存后路径变化不影响）
+    if (target?.path && state.doc?.path && target.path !== state.doc.path) {
+      return { ok: false, reason: '已切换到其它文档，请回到原文档后再替换' }
+    }
+    // 选区文本与发送时不一致：用户期间改动了这段文字，拒绝静默覆盖
+    if (typeof target?.text === 'string' && current.slice(start, end) !== target.text) {
+      return { ok: false, reason: '选中的原文已被修改，请重新选择后再替换' }
+    }
+    if (state.viewMode === 'preview') setViewMode('split')
+    editor.replaceRange(start, end, content)
+    return { ok: true }
+  }
+  if (state.viewMode === 'preview') setViewMode('split')
+  if (mode === 'append') {
+    editor.appendToEnd(content)
+    return { ok: true }
+  }
+  const selection = editor.getSelection()
+  editor.replaceRange(selection.start, selection.end, content)
+  return { ok: true }
+}
+
+/** 当前可用的 AI 指令（自定义 + 内置），供右键菜单渲染 */
+function aiCommandsForMenu() {
+  return aiPanel?.getCommands?.() || []
+}
+
+/** 编辑器右键菜单：原生编辑命令 + AI 指令（带 AI · 前缀，禁用态显示原因） */
+function openEditorContextMenu(event) {
+  event.preventDefault()
+  const hasDoc = Boolean(state.doc)
+  const hasSelection = Boolean(state.doc) && editor.getSelection().text.length > 0
+  const items = [
+    { label: '剪切', disabled: !hasSelection, hint: 'Ctrl+X', onSelect: () => runMenuCommand('cut') },
+    { label: '复制', disabled: !hasSelection, hint: 'Ctrl+C', onSelect: () => runMenuCommand('copy') },
+    { label: '粘贴', hint: 'Ctrl+V', onSelect: () => runMenuCommand('paste') },
+    { label: '全选', hint: 'Ctrl+A', onSelect: () => runMenuCommand('selectAll') },
+    { separator: true },
+    { label: '查找…', hint: 'Ctrl+F', onSelect: () => editor.openFind() },
+  ]
+  const commands = aiCommandsForMenu()
+  if (commands.length) {
+    items.push({ separator: true })
+    for (const command of commands) {
+      const availability = aiPanel?.commandAvailability?.(command) || { ok: true }
+      items.push({
+        label: `AI · ${command.label}`,
+        icon: 'ai',
+        disabled: !availability.ok,
+        hint: availability.ok ? '' : availability.reason,
+        onSelect: () => aiPanel?.runCommand?.(command.id),
+      })
+    }
+    items.push({ separator: true })
+    items.push({
+      label: 'AI · 打开面板',
+      icon: 'ai',
+      onSelect: () => aiPanel?.open(),
+    })
+  }
+  ctx.showContextMenu(event.clientX, event.clientY, items)
 }
 
 async function newDocument() {
@@ -1844,6 +1930,8 @@ function wireEvents() {
   for (const eventName of ['select', 'keyup', 'mouseup', 'focus']) {
     editorInput?.addEventListener(eventName, () => scheduleAiContextRefresh())
   }
+  // 编辑器右键：原生编辑命令 + AI 指令（textarea 默认菜单替换为自绘，与侧栏/应用菜单一致）
+  editorInput?.addEventListener('contextmenu', openEditorContextMenu)
   bindResizers()
   bindApiEvents()
   const media = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -1908,6 +1996,8 @@ async function boot() {
   fillStaticIcons()
   toast = createToastSystem($('#toasts'))
   menus = createContextMenu($('#context-menu'))
+  // 右键菜单项不抢焦点：点击「剪切 / 复制 / 粘贴」时编辑器需保持焦点，否则原生命令会落到按钮上
+  $('#context-menu')?.addEventListener('mousedown', (event) => event.preventDefault())
   appMenus = createContextMenu($('#app-menu'), {
     onClose: () => handleAppMenuClosed(),
     // 二级面板属于菜单内部，点击/操作时父菜单保持打开
@@ -1953,6 +2043,7 @@ async function boot() {
     persistSettings,
     getSettings: () => state.settings,
     getDocumentContext: getAiDocumentContext,
+    applyAiResult,
   })
   const initial = info?.initial || {}
   // 多根恢复：已保存的 openFolders 优先，其次命令行 initial.root
@@ -2037,6 +2128,14 @@ if (typeof window !== 'undefined') {
     },
     async save() {
       await saveDocument({ silent: true })
+    },
+    /** 设置自定义 AI 指令：以主进程清洗后的结果为准，同步渲染层状态与面板指令列表 */
+    async setAiCustomCommands(list) {
+      const settings = await api.saveSettings({ aiCustomCommands: Array.isArray(list) ? list : [] })
+      const cleaned = settings?.aiCustomCommands || []
+      state.settings.aiCustomCommands = cleaned
+      aiPanel?.reloadCommands?.()
+      return cleaned
     },
   }
   // 调试钩子只在 e2e / 自动保存验收模式暴露（主进程以 ?e2e=1 打开页面），普通运行不注册

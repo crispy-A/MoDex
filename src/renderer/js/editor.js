@@ -425,6 +425,54 @@ export function initEditor(ctx = {}) {
   // 对外控制器
   // -------------------------------------------------------------------------
 
+  /** 当前选区 { start, end, text }；无选区时 start === end */
+  function getSelection() {
+    const start = textarea.selectionStart
+    const end = textarea.selectionEnd
+    return { start, end, text: start === end ? '' : textarea.value.slice(start, end) }
+  }
+
+  /**
+   * 替换 [start, end) 范围的文本（供 AI 写回：插入到光标 / 替换选区）。
+   * 走 execCommand('insertText') 保留原生撤销栈；失败时回退 setRangeText。
+   * 替换后光标落在新文本末尾，选区清除。
+   * @returns {{ ok: boolean, inserted: number }} inserted 为实际插入的字符数
+   */
+  function replaceRange(start, end, text) {
+    const value = textarea.value
+    const from = Math.max(0, Math.min(value.length, Number(start) || 0))
+    const to = Math.max(from, Math.min(value.length, Number(end) || 0))
+    const next = String(text ?? '')
+    if (next.length === 0 && from === to) return { ok: true, inserted: 0 }
+    textarea.focus({ preventScroll: true })
+    textarea.setSelectionRange(from, to)
+    let ok = false
+    try {
+      if (typeof document.execCommand === 'function') {
+        ok = document.execCommand('insertText', false, next)
+      }
+    } catch (error) {
+      console.warn('[MoDex] execCommand 写入失败，使用兜底方案', error)
+    }
+    if (!ok) {
+      textarea.setRangeText(next, from, to, 'end')
+      emitInput()
+    }
+    textarea.setSelectionRange(to + next.length, to + next.length)
+    updateCursorSoon()
+    return { ok: true, inserted: next.length }
+  }
+
+  /** 在文末追加文本（自动补一个换行分隔，若原文非空且未以换行结尾） */
+  function appendToEnd(text) {
+    const value = textarea.value
+    const next = String(text ?? '')
+    if (!next) return { ok: true, inserted: 0 }
+    const prefix = value.length > 0 && !value.endsWith('\n') ? '\n\n' : value.length > 0 ? '\n' : ''
+    const result = replaceRange(value.length, value.length, `${prefix}${next}`)
+    return { ok: result.ok, inserted: result.inserted }
+  }
+
   return {
     setContent(text) {
       silent = true
@@ -443,6 +491,9 @@ export function initEditor(ctx = {}) {
         textarea.focus()
       }
     },
+    getSelection,
+    replaceRange,
+    appendToEnd,
     openFind,
     closeFind,
     isFindOpen: () => Boolean(findbar && !findbar.hidden),
