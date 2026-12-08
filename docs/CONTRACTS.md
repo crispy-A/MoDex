@@ -89,7 +89,7 @@ interface Settings {
   sidebarVisible: boolean
   sidebarWidth: number          // 180–520，默认 260
   fontSize: number              // 12–24，默认 15
-  autoSave: boolean             // 默认 false
+  autoSave: boolean             // 默认 false；仅为兼容旧配置保留，无 UI、不影响行为（自动保存固定开启，见 docs/AUTOSAVE-SPEC.md）
   lastFolder: string | null
   lastFile: string | null
   openFolders: string[]         // 已打开的文件夹（多根工作区，绝对路径、去重、最多 12，顺序=侧栏顺序）
@@ -279,7 +279,7 @@ type MenuAction =
 渲染层应自动保存当前文档（有路径静默写盘，未命名走另存为），成功后调用 `requestClose()` 关闭窗口；
 保存失败/用户取消则调用 `cancelClose()`，窗口保持打开。
 
-> 自动保存语义见 `docs/AUTOSAVE-SPEC.md`：切换文件/新建/关闭文档/关闭软件时都会自动保存；
+> 自动保存语义见 `docs/AUTOSAVE-SPEC.md`：切换文件/新建/关闭文档/关闭软件时都会自动保存；停止修改 10 秒也会静默保存一次；
 > `confirmUnsaved` 仅保留给「删除当前文件」这一破坏性确认路径。
 
 ### AI 生成参数（上下文窗口 / 最大输出 / 思考等级）

@@ -823,6 +823,51 @@ async function runE2E({ win, cli, paths }) {
       }
       await shot('07-after-save')
 
+      // 7a. 空闲自动保存：最后一次修改 10 秒后静默写盘；中途再输入则重新计时；期间不弹任何对话框
+      const idleMarker = `IDLE_AUTOSAVE_${Date.now().toString(36)}`
+      const idleAutosave = await run(
+        'idle-autosave',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         editor.setSelectionRange(editor.value.length, editor.value.length);
+         document.execCommand('insertText', false, ${JSON.stringify(`\n\n${idleMarker}\n`)});
+         const t0 = Date.now();
+         const state = () => window.__qm.getState();
+         const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         const early = state();
+         await sleep(6000);
+         // 第 6 秒再输入一次：计时应从这一刻重新开始
+         document.execCommand('insertText', false, ${JSON.stringify(`${idleMarker}_b\n`)});
+         await sleep(5000);
+         const beforeDue = state(); // 距最后一次输入约 5 秒：不应已保存
+         await sleep(6500);
+         const afterDue = state(); // 距最后一次输入约 11.5 秒：应已自动保存
+         return {
+           earlyDirty: early.dirty,
+           beforeDueDirty: beforeDue.dirty,
+           afterDueDirty: afterDue.dirty,
+           statusText: document.getElementById('status-save').textContent,
+           elapsed: Date.now() - t0,
+         }`
+      )
+      let idleDisk = null
+      try {
+        const text = await fsp.readFile(sampleFile, 'utf8')
+        idleDisk = { hasMarker: text.includes(idleMarker) && text.includes(`${idleMarker}_b`) }
+      } catch (err) {
+        fail('read-idle-autosave', err)
+      }
+      assert(
+        '空闲自动保存：修改后 5 秒内不保存，10 秒后自动写盘且未保存标记清除',
+        idleAutosave &&
+          idleAutosave.earlyDirty === true &&
+          idleAutosave.beforeDueDirty === true &&
+          idleAutosave.afterDueDirty === false &&
+          idleAutosave.statusText === '已保存' &&
+          idleDisk && idleDisk.hasMarker === true,
+        { flow: idleAutosave, disk: idleDisk }
+      )
+
       // 7.0 外部变更：干净文档自动重载；脏文档显示提示条并可重新加载
       const externalReloadMarker = `EXTERNAL_RELOAD_${Date.now()}`
       await fsp.appendFile(sampleFile, `\n\n${externalReloadMarker}\n`, 'utf8')

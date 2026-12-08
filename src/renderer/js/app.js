@@ -580,17 +580,30 @@ const scheduleAiContextRefresh = debounce(() => {
   aiPanel?.refreshContext?.()
 }, 120)
 
+/**
+ * 空闲自动保存：最后一次修改后 10 秒内没有新修改，且有未保存改动，就静默写盘一次。
+ * - 任何输入（打字 / 粘贴 / AI 写回）都会重新计时；保存进行中再次输入由 saveDocument 的串行链处理
+ * - 有路径的文档静默保存；未命名文档不打断用户（不弹另存为），只在状态栏提示一次
+ * - 保存冲突（外部修改 / 删除）仍走确认对话框，不会静默覆盖
+ * 不受 settings.autoSave 控制：该字段仅保留给旧配置，切换 / 关闭时的自动保存一直是开启的
+ */
+const IDLE_AUTOSAVE_DELAY = 10000
 const scheduleAutoSave = debounce(async () => {
-  if (!state.settings.autoSave || !state.doc || !state.doc.dirty) return
+  if (!state.doc || !state.doc.dirty) return
   if (!state.doc.path) {
     if (!autoSaveWarned) {
       autoSaveWarned = true
-      toast?.error('自动保存已开启，但未命名文档需要先手动保存')
+      toast?.info('未命名文档需要先保存（Ctrl+S）后才能自动保存')
     }
     return
   }
+  if (saveStatus === 'saving') {
+    // 正在保存（手动或上一轮空闲触发）：等它结束后按当前内容再保存一次
+    saveAgain = true
+    return
+  }
   await saveDocument({ silent: true })
-}, 2000)
+}, IDLE_AUTOSAVE_DELAY)
 
 function renderPreview(force = false) {
   if (!preview) return
@@ -628,6 +641,8 @@ function applyDocument({
   state.wordCount = countWords(text)
   saveStatus = 'idle'
   autoSaveWarned = false
+  // 切换文档时取消上一份文档挂起的空闲保存计时，避免对错文档触发
+  scheduleAutoSave.cancel()
   editor?.setContent(text)
   preview?.setBaseDir(path ? api.dirname(path) : null)
   renderPreview()
@@ -645,6 +660,8 @@ function resetToWelcome() {
   state.wordCount = 0
   saveStatus = 'idle'
   lastReportedDirty = null
+  autoSaveWarned = false
+  scheduleAutoSave.cancel()
   reportDirty(false)
   editor?.setContent('')
   preview?.setBaseDir(null)
