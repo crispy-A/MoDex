@@ -1970,7 +1970,8 @@ async function runE2E({ win, cli, paths }) {
         insertAtCursorFlow
       )
 
-      // 选中文字后直接在输入框提问（不点指令、「当前文档」开关关闭）：选区必须自动随消息发送
+      // 选中文字 → 浮动「添加到对话」→ 引用 chip → 发送（「当前文档」开关关闭）：
+      // 选区必须经 chip 显式附带；chip 随消息消耗；用户消息显示「已附选中内容」角标；回答带「替换选区」
       const manualSelectionFlow = await run(
         'ai-manual-selection',
         `await window.api.saveSettings({ aiIncludeContext: false });
@@ -1981,16 +1982,31 @@ async function runE2E({ win, cli, paths }) {
          const start = editor.value.indexOf(needle);
          editor.setSelectionRange(start, start + needle.length);
          editor.dispatchEvent(new Event('select', { bubbles: true }));
-         await new Promise((resolve) => setTimeout(resolve, 400));
-         const meta = document.getElementById('ai-context-meta') ? document.getElementById('ai-context-meta').textContent : '';
-         const placeholder = document.getElementById('ai-composer').placeholder;
+         editor.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 450));
+         const action = document.getElementById('ai-selection-action');
+         const actionVisible = !!action && !action.hidden;
+         const actionText = action ? action.textContent.trim() : '';
+         const actionRect = action ? action.getBoundingClientRect() : null;
+         // 点击前先把焦点移到输入框（模拟用户去面板打字）：按钮的 mousedown 不抢焦点，chip 仍能读到选区
          const composer = document.getElementById('ai-composer');
          composer.focus();
+         editor.setSelectionRange(start, start + needle.length);
+         await new Promise((resolve) => setTimeout(resolve, 100));
+         if (action && !action.hidden) action.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const chips = document.getElementById('ai-composer-chips');
+         const chip = chips ? chips.querySelector('[data-quote-chip]') : null;
+         const chipShown = !!chip;
+         const chipText = chip ? chip.textContent : '';
+         const chipMeta = document.getElementById('ai-context-meta') ? document.getElementById('ai-context-meta').textContent : '';
+         const placeholder = document.getElementById('ai-composer').placeholder;
          composer.value = '这句话什么意思';
          composer.dispatchEvent(new Event('input', { bubbles: true }));
          document.getElementById('ai-send').click();
          const startedAt = Date.now();
          let reply = null;
+         let chipAfterSend = null;
          while (Date.now() - startedAt < 15000) {
            await new Promise((resolve) => setTimeout(resolve, 200));
            const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
@@ -2000,35 +2016,57 @@ async function runE2E({ win, cli, paths }) {
                status: last.dataset.status,
                actions: [...last.querySelectorAll('[data-apply-ai]')].map((button) => button.dataset.applyAi),
              };
+             const chipsNow = document.getElementById('ai-composer-chips');
+             chipAfterSend = chipsNow ? chipsNow.hidden && !chipsNow.querySelector('[data-quote-chip]') : null;
              break;
            }
          }
          const userArticles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="user"]')];
          const lastUser = userArticles[userArticles.length - 1];
+         const tag = lastUser ? lastUser.querySelector('.ai-msg-context') : null;
          return {
            start,
-           meta,
+           actionVisible,
+           actionText,
+           actionRect: actionRect ? { left: Math.round(actionRect.left), top: Math.round(actionRect.top), width: Math.round(actionRect.width) } : null,
+           chipShown,
+           chipText,
+           chipMeta,
            placeholder,
            reply,
-           userTag: lastUser ? (lastUser.querySelector('.ai-msg-context') || {}).textContent || '' : '',
-           userTagKind: lastUser ? (lastUser.querySelector('.ai-msg-context') || {}).dataset ? lastUser.querySelector('.ai-msg-context').dataset.contextKind : '' : '',
+           chipAfterSend,
+           userTag: tag ? tag.textContent : '',
+           userTagKind: tag ? tag.dataset.contextKind : '',
          }`
       )
       const manualSelectionRequest = await readMockLastRequest()
       assert(
-        '选中后直接提问：上下文 chip 与输入框提示显示将附带选中内容',
+        '选中文本后出现「添加到对话」浮动按钮，点击后变为输入框上方的引用 chip',
         manualSelectionFlow &&
           manualSelectionFlow.start >= 0 &&
-          /已选 2 字/.test(manualSelectionFlow.meta || '') &&
-          /选中/.test(manualSelectionFlow.placeholder || ''),
-        manualSelectionFlow && { meta: manualSelectionFlow.meta, placeholder: manualSelectionFlow.placeholder }
+          manualSelectionFlow.actionVisible === true &&
+          /添加到对话/.test(manualSelectionFlow.actionText || '') &&
+          manualSelectionFlow.actionRect && manualSelectionFlow.actionRect.width > 60 &&
+          manualSelectionFlow.chipShown === true &&
+          /苟且/.test(manualSelectionFlow.chipText || '') &&
+          /已引用 2 字/.test(manualSelectionFlow.chipMeta || '') &&
+          /引用/.test(manualSelectionFlow.placeholder || ''),
+        manualSelectionFlow && {
+          actionVisible: manualSelectionFlow.actionVisible,
+          actionText: manualSelectionFlow.actionText,
+          actionRect: manualSelectionFlow.actionRect,
+          chipShown: manualSelectionFlow.chipShown,
+          chipMeta: manualSelectionFlow.chipMeta,
+          placeholder: manualSelectionFlow.placeholder,
+        }
       )
       assert(
-        '选中后直接提问（开关关闭）：请求只带选中内容，用户消息显示「已附选中内容」角标，回答带「替换选区」',
+        '引用 chip 随消息发送（开关关闭）：请求只带选中内容、chip 消耗、角标「已附选中内容」、回答带「替换选区」',
         manualSelectionFlow &&
           manualSelectionFlow.reply &&
           manualSelectionFlow.reply.status === 'done' &&
           manualSelectionFlow.reply.actions.includes('replace') &&
+          manualSelectionFlow.chipAfterSend === true &&
           manualSelectionFlow.userTag === '已附选中内容' &&
           manualSelectionFlow.userTagKind === 'selection' &&
           manualSelectionRequest &&
@@ -2037,12 +2075,43 @@ async function runE2E({ win, cli, paths }) {
           manualSelectionRequest.contextChars === 2,
         {
           reply: manualSelectionFlow && manualSelectionFlow.reply,
+          chipAfterSend: manualSelectionFlow && manualSelectionFlow.chipAfterSend,
           userTag: manualSelectionFlow && manualSelectionFlow.userTag,
           request: manualSelectionRequest && { hasContext: manualSelectionRequest.hasContext, contextName: manualSelectionRequest.contextName, contextChars: manualSelectionRequest.contextChars },
         }
       )
 
-      // 预览模式：textarea 隐藏，选区来自预览区的鼠标选择，选区类指令应可用并发送选区
+      // 没有 chip 且开关关闭时：直接提问不带任何上下文（选区不再隐式附带）
+      const noChipFlow = await run(
+        'ai-no-chip-plain',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         editor.setSelectionRange(0, 0);
+         const composer = document.getElementById('ai-composer');
+         composer.focus();
+         composer.value = '随便聊聊';
+         composer.dispatchEvent(new Event('input', { bubbles: true }));
+         document.getElementById('ai-send').click();
+         const startedAt = Date.now();
+         let done = false;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 200));
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           const last = articles[articles.length - 1];
+           if (last && last.dataset.status !== 'streaming') { done = true; break; }
+         }
+         const userArticles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="user"]')];
+         const lastUser = userArticles[userArticles.length - 1];
+         return { done, userTag: lastUser ? (lastUser.querySelector('.ai-msg-context') || {}).textContent || '' : '' }`
+      )
+      const noChipRequest = await readMockLastRequest()
+      assert(
+        '无引用 chip 且开关关闭：提问不带上下文，用户消息无角标',
+        noChipFlow && noChipFlow.done === true && noChipFlow.userTag === '' && noChipRequest && noChipRequest.hasContext === false,
+        { flow: noChipFlow, request: noChipRequest && { hasContext: noChipRequest.hasContext } }
+      )
+
+      // 预览模式：textarea 隐藏，选区来自预览区的鼠标选择；浮动按钮可用，chip 带预览选中文本
       const previewSelectionFlow = await run(
         'ai-preview-selection',
         `await window.__qm.setViewMode('preview');
@@ -2064,39 +2133,48 @@ async function runE2E({ win, cli, paths }) {
          selection.addRange(range);
          pane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
          await new Promise((resolve) => setTimeout(resolve, 500));
+         const action = document.getElementById('ai-selection-action');
+         const actionVisible = !!action && !action.hidden;
          const card = document.querySelector('#ai-command-list [data-ai-command="builtin:polish"]');
          const cardDisabled = card ? card.disabled : null;
-         const meta = document.getElementById('ai-context-meta') ? document.getElementById('ai-context-meta').textContent : '';
-         // 欢迎区卡片在已有消息时是隐藏的，直接用右键菜单触发润色更贴近真实使用
-         const editor = document.getElementById('editor');
-         editor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
-         await new Promise((resolve) => setTimeout(resolve, 250));
-         const rows = [...document.querySelectorAll('#context-menu .ctx-item')];
-         const polishRow = rows.find((row) => (row.querySelector('.ctx-label') || {}).textContent === 'AI · 润色选中内容');
-         const polishDisabled = polishRow ? polishRow.disabled : null;
-         if (polishRow && !polishRow.disabled) polishRow.click();
+         if (action && !action.hidden) action.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const chips = document.getElementById('ai-composer-chips');
+         const chip = chips ? chips.querySelector('[data-quote-chip]') : null;
+         const chipShown = !!chip;
+         const chipText = chip ? chip.textContent : '';
+         const composer = document.getElementById('ai-composer');
+         composer.value = '这段怎么理解';
+         composer.dispatchEvent(new Event('input', { bubbles: true }));
+         document.getElementById('ai-send').click();
          const startedAt = Date.now();
          let reply = null;
          while (Date.now() - startedAt < 15000) {
            await new Promise((resolve) => setTimeout(resolve, 200));
            const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
            const last = articles[articles.length - 1];
-           if (last && last.dataset.status !== 'streaming') { reply = { status: last.dataset.status }; break; }
+           if (last && last.dataset.status !== 'streaming') {
+             reply = { status: last.dataset.status, actions: [...last.querySelectorAll('[data-apply-ai]')].map((button) => button.dataset.applyAi) };
+             break;
+           }
          }
-         return { found: true, cardDisabled, meta, polishDisabled, reply };`
+         return { found: true, actionVisible, cardDisabled, chipShown, chipText, reply };`
       )
       const previewSelectionRequest = await readMockLastRequest()
       assert(
-        '预览模式下在预览区选中文字：选区类指令可用，发送时附带选中内容',
+        '预览模式下选中文字：浮动按钮可用，引用 chip 带预览选中文本并发送（回答不提供「替换选区」）',
         previewSelectionFlow &&
           previewSelectionFlow.found === true &&
-          previewSelectionFlow.meta !== undefined && /已选 2 字/.test(previewSelectionFlow.meta || '') &&
-          previewSelectionFlow.polishDisabled === false &&
+          previewSelectionFlow.actionVisible === true &&
+          previewSelectionFlow.cardDisabled === false &&
+          previewSelectionFlow.chipShown === true &&
+          /苟且/.test(previewSelectionFlow.chipText || '') &&
           previewSelectionFlow.reply && previewSelectionFlow.reply.status === 'done' &&
-          previewSelectionRequest && previewSelectionRequest.isCommand === true && previewSelectionRequest.contextChars === 2,
+          !previewSelectionFlow.reply.actions.includes('replace') &&
+          previewSelectionRequest && previewSelectionRequest.hasContext === true && previewSelectionRequest.contextChars === 2,
         {
-          flow: previewSelectionFlow && { found: previewSelectionFlow.found, meta: previewSelectionFlow.meta, polishDisabled: previewSelectionFlow.polishDisabled, reply: previewSelectionFlow.reply },
-          request: previewSelectionRequest && { isCommand: previewSelectionRequest.isCommand, contextChars: previewSelectionRequest.contextChars },
+          flow: previewSelectionFlow && { found: previewSelectionFlow.found, actionVisible: previewSelectionFlow.actionVisible, chipShown: previewSelectionFlow.chipShown, reply: previewSelectionFlow.reply },
+          request: previewSelectionRequest && { hasContext: previewSelectionRequest.hasContext, contextChars: previewSelectionRequest.contextChars },
         }
       )
       // 恢复分栏视图；预览区选区在预览重渲染后自然失效

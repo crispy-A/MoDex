@@ -300,8 +300,12 @@ aiCustomCommands: AiCommand[]   // 默认 []；主进程 state-store 用 ai/ai-c
 
 - 卡片 / 「/」菜单 / 右键菜单 → `aiPanel.runCommand(id)` → `sendMessage(buildCommandPrompt(command), { commandId, applyMode, forceContext: scope==='document', selectionOnly: scope==='selection', selectionTarget })`。
 - 上下文：`scope=document` 强制附带当前文档（`<当前文档 name="示例.md">`）；`scope=selection` **只附带选区**，标签为 `选中内容 · 示例.md`（无文档名时仅 `选中内容`），避免模型把片段当成整篇；`scope=none` 不附带（除非用户已打开「当前文档」开关）。
-- **选区优先于开关（手动提问同样适用）**：`buildSendContext` 的优先级为 ① 指令要求只带选区 → ② 编辑器 / 预览区当前有选中文字 → 自动附带**选区**（无论「当前文档」开关状态；选中一段再提问几乎总是问「这段」，且比整篇省 token）→ ③ 开关打开或指令要求 → 附带整篇。用户消息 meta 行显示角标 `已附选中内容` / `已附当前文档`（`contextKind` 随会话落盘），上下文 chip 与输入框 placeholder 在有选区时提示「发送时优先附带选中内容」。
-- 选区来源：编辑 / 分栏模式取 textarea 选区（带 `selectionStart/End`，手动提问的回答也提供「替换选区」）；**预览模式** textarea 隐藏，改取 `window.getSelection()` 中落在 `#preview-pane` 内的文本（`selectionFrom='preview'`，只有文本、无偏移，回答后不提供「替换选区」）。预览区 `mouseup` / `keyup` 触发面板刷新。
+- **选区经「引用 chip」显式附带（Codex 式，不再隐式附带实时选区）**：选中文字后面板 open 时，选区右下方出现浮动按钮 **「添加到对话」**（`#ai-selection-action`，`mousedown` 不抢焦点以保住选区；编辑器 / 预览区滚动时临时隐藏）；点击（或编辑器右键菜单「添加到 AI 对话」）后，选区快照进入输入框上方的 chip（`.ai-quote-chip[data-quote-chip]`：标签「选中内容 · 文件名」+ 预览 + 字数 + `×` 移除），输入框 placeholder 变为「就引用的内容提问…」，上下文 chip 显示「已引用 N 字 · 随下一条消息发送」。
+  - 发送时 chip 内容作为 `context`（`kind=selection`）随消息发送并**随即消耗**；用户消息角标「已附选中内容」；失败重试用 `lastFailedRequest.context` 复原，不再依赖 chip。
+  - `buildSendContext` 优先级：① chip → 选区；② 指令 `selectionOnly` 且无 chip → 实时选区兜底；③ 「当前文档」开关 / 指令 `forceContext` → 整篇。**没有 chip 且开关关闭时，提问不带任何上下文**。
+  - 选区类指令（润色 / 扩写等）执行时先把选区放进 chip 再发送，用户能看到本次附带了什么。
+  - 「替换选区」的目标来自 chip 的位置快照（编辑器来源）；预览区来源只有文本，不提供替换。新对话清空 chip。
+- 选区来源：编辑 / 分栏模式取 textarea 选区（带 `selectionStart/End`）；**预览模式** textarea 隐藏，改取 `window.getSelection()` 中落在 `#preview-pane` 内的文本（`selectionFrom='preview'`，只有文本、无偏移）。预览区 `mouseup` / `keyup` 触发面板刷新。浮动按钮位置：编辑器用镜像 div 测量 textarea 选区尾部矩形，预览区用 `Range.getClientRects()`。
 - `selectionTarget = { start, end, text, path, fileName }` 是发送时的选区快照，挂在 assistant 消息与 request 上（**不落盘**：`session-snapshot.js` 的字段白名单不含它，恢复历史后没有「替换选区」按钮）。
 - 回答完成后操作行（`buildMessageActions`）：复制（有正文）；替换选区（有 `selectionTarget` 且 apply ∈ {replace, none}）；插入到光标（通用）；追加到文末（apply ∈ {append, none}）。apply 对应的按钮加 `ai-msg-action-primary`。
 - 点击 → `applyAnswerToDocument(article, mode)` → `stripAnswerChatter(message.content)` → `deps.applyAiResult(mode, text, target)`。

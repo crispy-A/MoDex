@@ -343,6 +343,8 @@ export function initAiPanel(deps = {}) {
     } else {
       closeModelMenu()
       closeHistory()
+      closeCommandMenu()
+      updateSelectionAction()
     }
     if (persist) deps.persistSettings?.({ aiPanelMode: nextMode })
   }
@@ -415,7 +417,7 @@ export function initAiPanel(deps = {}) {
       : '未打开文档'
     if (contextMeta) {
       if (!hasDoc) contextMeta.textContent = ''
-      else if (selectionText) contextMeta.textContent = `已选 ${selectionText.length} 字 · 发送时优先附带选中内容`
+      else if (selectionChip) contextMeta.textContent = `已引用 ${selectionChip.text.length} 字 · 随下一条消息发送`
       else if (checked) contextMeta.textContent = `约 ${wordCount} 字 · 随消息发送`
       else contextMeta.textContent = `约 ${wordCount} 字`
     }
@@ -423,6 +425,7 @@ export function initAiPanel(deps = {}) {
     updateQuickPrompts()
     updateWelcomeStatus()
     updateComposerPlaceholder(hasDoc, selectionText)
+    updateSelectionAction()
   }
 
   function updateComposerPlaceholder(hasDoc, selectionText) {
@@ -431,9 +434,99 @@ export function initAiPanel(deps = {}) {
     if (!aiAvailable) composer.placeholder = 'AI 功能未就绪'
     else if (!hasKey) composer.placeholder = '配置 API Key 后开始对话'
     else if (!hasDoc) composer.placeholder = '向 AI 提问…'
-    else if (selectionText) composer.placeholder = '已选中文字：提问时会一并附带给 AI…'
+    else if (selectionChip) composer.placeholder = '就引用的内容提问…'
+    else if (selectionText) composer.placeholder = '选中了文字：点「添加到对话」把它引用进来，或直接提问…'
     else composer.placeholder = '向 AI 提问，或让它改写当前文档…'
     if (!settings.aiIncludeContext && hasDoc) return
+  }
+
+  // -------------------------------------------------------------------------
+  // 选区浮动按钮「添加到对话」：面板打开且当前有选中文字时，贴在选区右下方
+  // -------------------------------------------------------------------------
+
+  const selectionActionBtn = $('#ai-selection-action')
+
+  function updateSelectionAction(rect = null, { hide = false } = {}) {
+    if (!selectionActionBtn) return
+    // 滚动中选区位置已变，先隐藏；下一次 mouseup / 键盘操作会重新定位
+    if (hide) {
+      selectionActionBtn.hidden = true
+      return
+    }
+    const doc = docContext()
+    const hasSelection = Boolean(String(doc.selectionText || '').trim())
+    // 已有引用 chip 时不再显示按钮（避免重复添加同一选区）
+    const show = hasSelection && !selectionChip && mode === 'open' && !activeRequest
+    if (!show) {
+      selectionActionBtn.hidden = true
+      return
+    }
+    // 位置：调用方传入的选区矩形（编辑器 / 预览区 mouseup 时取），否则按当前选区重新计算
+    const box = rect || measureSelectionRect()
+    if (box) {
+      const left = Math.min(Math.max(8, box.left + box.width / 2 - 60), window.innerWidth - 136)
+      const top = box.bottom + 8 + 28 > window.innerHeight ? Math.max(8, box.top - 36) : box.bottom + 8
+      selectionActionBtn.style.left = `${left}px`
+      selectionActionBtn.style.top = `${top}px`
+    }
+    selectionActionBtn.hidden = false
+  }
+
+  /** 当前选区的屏幕矩形：编辑器用 textarea 选区坐标，预览区用 window.getSelection() */
+  function measureSelectionRect() {
+    const doc = docContext()
+    const pane = $('#preview-pane')
+    if (doc.selectionFrom === 'preview' && pane && typeof window.getSelection === 'function') {
+      const selection = window.getSelection()
+      if (selection && selection.rangeCount > 0) {
+        const range = selection.getRangeAt(0)
+        if (pane.contains(range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer.parentElement : range.commonAncestorContainer)) {
+          const rects = range.getClientRects()
+          if (rects.length) {
+            const last = rects[rects.length - 1]
+            return { left: last.left, right: last.right, top: last.top, bottom: last.bottom, width: last.right - last.left }
+          }
+        }
+      }
+    }
+    const textarea = $('#editor')
+    if (!textarea) return null
+    // textarea 没有直接的选区矩形 API：用镜像 div 测量（与常见做法一致，只在需要时计算一次）
+    return measureTextareaSelection(textarea)
+  }
+
+  function measureTextareaSelection(textarea) {
+    const start = textarea.selectionStart
+    const end = textarea.selectionEnd
+    if (start === end) return null
+    const style = window.getComputedStyle(textarea)
+    const mirror = el('div', { className: 'ai-selection-mirror' })
+    for (const key of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingBottom', 'paddingLeft', 'paddingRight', 'borderWidth', 'boxSizing', 'tabSize', 'textRendering']) {
+      mirror.style[key] = style[key]
+    }
+    // clientWidth 含 padding 不含边框 / 滚动条；镜像用同样的 box-sizing，宽度对齐即可逐字对应换行
+    mirror.style.width = `${textarea.clientWidth}px`
+    mirror.style.whiteSpace = 'pre-wrap'
+    mirror.style.wordWrap = 'break-word'
+    mirror.textContent = textarea.value.slice(0, start)
+    const tail = el('span')
+    tail.textContent = textarea.value.slice(start, end)
+    mirror.append(tail)
+    document.body.append(mirror)
+    const mirrorRect = mirror.getBoundingClientRect()
+    const tailRect = tail.getBoundingClientRect()
+    const textareaRect = textarea.getBoundingClientRect()
+    mirror.remove()
+    // 镜像与 textarea 左上角对齐后，尾部 span 的位置就是选区位置；再减去滚动偏移
+    const offsetX = textareaRect.left - mirrorRect.left
+    const offsetY = textareaRect.top - mirrorRect.top - textarea.scrollTop
+    return {
+      left: tailRect.left + offsetX,
+      right: tailRect.right + offsetX,
+      top: tailRect.top + offsetY,
+      bottom: tailRect.bottom + offsetY,
+      width: tailRect.width,
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -582,15 +675,22 @@ export function initAiPanel(deps = {}) {
     if (mode !== 'open') setMode('open', { focus: false })
     const doc = docContext()
     const userText = buildCommandPrompt(command)
+    // 选区类指令：先把选区放进引用 chip 再发送，用户在输入框上方能看到本次附带了什么
+    let selectionTarget = null
+    if (command.scope === 'selection') {
+      if (typeof doc.selectionText !== 'string' || !doc.selectionText.trim()) {
+        showToast('请先在文档中选中文字', 'info')
+        return false
+      }
+      selectionTarget = doc.selectionFrom === 'editor' ? selectionTargetFromDoc(doc) : null
+      setSelectionChip(doc.selectionText, { label: selectionLabel(doc), target: selectionTarget })
+    }
     await sendMessage(userText, {
       commandId: command.id,
       applyMode: command.apply,
       forceContext: command.scope === 'document',
       selectionOnly: command.scope === 'selection',
-      selectionTarget:
-        command.scope === 'selection' && typeof doc.selectionText === 'string'
-          ? selectionTargetFromDoc(doc)
-          : null,
+      selectionTarget,
     })
     return true
   }
@@ -1270,6 +1370,7 @@ export function initAiPanel(deps = {}) {
     lastFailedRequest = null
     pendingNewChat = false
     pendingRestoreId = null
+    clearSelectionChip()
     if (messagesEl && welcomeEl) {
       messagesEl.replaceChildren(welcomeEl)
       welcomeEl.hidden = false
@@ -1570,21 +1671,23 @@ export function initAiPanel(deps = {}) {
 
   /**
    * 组装随消息发送的上下文。优先级：
-   * 1. 指令要求只带选区（selectionOnly）→ 只带选区
-   * 2. 用户在编辑器 / 预览区选中了文字 → **自动附带选区**（无论「当前文档」开关是否打开）：
-   *    用户选中一段再提问，几乎总是想问「这段」，而不是整篇；选区也比整篇省 token
+   * 1. 输入框里有「引用 chip」（用户点了「添加到对话」或指令自动放入）→ 带 chip 里的选区快照
+   * 2. 指令要求只带选区（selectionOnly）但 chip 为空 → 用当前实时选区兜底
    * 3. 「当前文档」开关打开或指令要求带文档 → 带整篇
-   * 选区标签注明「选中内容 · 文件名」，避免模型把片段当成整篇文档。
+   * 不再隐式附带实时选区：选区必须经 chip 显式加入，用户在发送前能看到并移除。
    */
-  function buildSendContext({ forceContext = false, selectionOnly = false } = {}) {
+  function buildSendContext({ forceContext = false, selectionOnly = false, context: presetContext = null } = {}) {
+    // 失败重试：直接复用上次的上下文，不再从 chip / 实时选区重新推导
+    if (presetContext && typeof presetContext.content === 'string') return presetContext
     const doc = docContext()
     const settings = currentSettings()
+    const chip = selectionChip
+    if (chip && chip.text.trim()) {
+      return { fileName: chip.label, content: chip.text, kind: 'selection' }
+    }
     const selectionText = String(doc.selectionText || '')
     if (selectionOnly) {
       if (!selectionText.trim()) return undefined
-      return { fileName: selectionLabel(doc), content: selectionText, kind: 'selection' }
-    }
-    if (selectionText.trim()) {
       return { fileName: selectionLabel(doc), content: selectionText, kind: 'selection' }
     }
     if (!forceContext && !settings.aiIncludeContext) return undefined
@@ -1594,6 +1697,83 @@ export function initAiPanel(deps = {}) {
 
   function selectionLabel(doc) {
     return doc.fileName ? `选中内容 · ${doc.fileName}` : '选中内容'
+  }
+
+  // -------------------------------------------------------------------------
+  // 引用 chip：选中文本 →「添加到对话」→ 输入框上方的显式引用（可移除，发送后消耗）
+  // -------------------------------------------------------------------------
+
+  /** 当前 chip：{ text, label, target }；target 为编辑器来源的选区快照（供「替换选区」），预览来源为 null */
+  let selectionChip = null
+  const composerChips = $('#ai-composer-chips')
+
+  function renderSelectionChip() {
+    if (!composerChips) return
+    if (!selectionChip) {
+      composerChips.replaceChildren()
+      composerChips.hidden = true
+      return
+    }
+    const chip = selectionChip
+    composerChips.hidden = false
+    composerChips.replaceChildren()
+    const node = el('span', { className: 'ai-quote-chip', dataset: { quoteChip: '' }, title: chip.text.slice(0, 400) })
+    const preview = chip.text.replace(/\s+/g, ' ').trim()
+    const shown = preview.length > 80 ? `${preview.slice(0, 80)}…` : preview
+    node.append(
+      el('span', { className: 'ai-quote-chip-icon', html: icons.rename, 'aria-hidden': 'true' }),
+      el('span', { className: 'ai-quote-chip-text' }, [
+        el('span', { className: 'ai-quote-chip-label', text: chip.label }),
+        el('span', { className: 'ai-quote-chip-preview', text: shown }),
+      ]),
+      el('span', { className: 'ai-quote-chip-count', text: `${chip.text.length} 字` })
+    )
+    const remove = el('button', { type: 'button', className: 'ai-quote-chip-remove', dataset: { quoteChipRemove: '' }, title: '移除引用', 'aria-label': '移除引用' })
+    remove.innerHTML = icons.close
+    remove.addEventListener('click', () => {
+      clearSelectionChip()
+      focusComposer()
+    })
+    node.append(remove)
+    composerChips.append(node)
+  }
+
+  function setSelectionChip(text, { label = '选中内容', target = null } = {}) {
+    const content = String(text ?? '')
+    if (!content.trim()) {
+      clearSelectionChip()
+      return false
+    }
+    selectionChip = { text: content, label, target }
+    renderSelectionChip()
+    // 同步上下文 chip 的说明与输入框提示（「已引用 N 字 · 随下一条消息发送」）
+    refreshContext()
+    return true
+  }
+
+  function clearSelectionChip() {
+    selectionChip = null
+    renderSelectionChip()
+    refreshContext()
+  }
+
+  /**
+   * 把当前选区加入对话（浮动按钮 / 右键菜单「添加到对话」入口）。
+   * 编辑器来源带位置快照，回答后可「替换选区」；预览来源只有文本。
+   * 面板未打开时先打开，让用户看到 chip。
+   */
+  function addSelectionToComposer() {
+    const doc = docContext()
+    const text = String(doc.selectionText || '')
+    if (!text.trim()) {
+      showToast('请先在文档中选中文字', 'info')
+      return false
+    }
+    const target = doc.selectionFrom === 'editor' ? selectionTargetFromDoc(doc) : null
+    if (!setSelectionChip(text, { label: selectionLabel(doc), target })) return false
+    if (mode !== 'open') setMode('open', { focus: false })
+    focusComposer()
+    return true
   }
 
   function setGenerating(generating) {
@@ -1610,6 +1790,7 @@ export function initAiPanel(deps = {}) {
     if (hintEl) hintEl.textContent = generating ? HINT_GENERATING : HINT_NORMAL
     if (panel) panel.dataset.generating = generating ? 'true' : 'false'
     if (railMark) railMark.classList.toggle('is-generating', generating)
+    updateSelectionAction()
   }
 
   function resetComposer() {
@@ -1643,13 +1824,12 @@ export function initAiPanel(deps = {}) {
     }
 
     if (!currentSession) currentSession = createSession(content)
-    // 先算上下文与选区快照，用户消息上要显示「已附带选中内容 / 当前文档」
+    // 先算上下文与选区快照，用户消息上要显示「已附选中内容 / 已附当前文档」
     const context = buildSendContext(options)
     const contextKind = context ? (context.kind || 'document') : 'none'
-    // 手动提问时若编辑器里有选区，也记录选区快照：回答后可直接「替换选区」
+    // 替换目标：chip 带的位置快照优先；其次指令显式传入的；实时选区不再隐式作为目标
     const selectionTarget =
-      options.selectionTarget ||
-      (contextKind === 'selection' && docContext().selectionFrom === 'editor' ? selectionTargetFromDoc(docContext()) : null)
+      (selectionChip && selectionChip.target) || (options.selectionTarget && options.selectionTarget.text ? options.selectionTarget : null)
     if (options.appendUser !== false) {
       const userMessage = {
         id: genId('m'),
@@ -1721,9 +1901,13 @@ export function initAiPanel(deps = {}) {
       commandId: request.commandId,
       applyMode,
       selectionTarget: request.selectionTarget,
+      // 失败重试时直接复用本次上下文（chip 发送后已消耗，不能再从 chip 读）
+      context,
     }
     setGenerating(true)
     resetComposer()
+    // 引用 chip 随本条消息消耗；重试失败时用 lastFailedRequest.context 复原
+    clearSelectionChip()
     setUsageHint('')
     scrollToBottom(true)
 
@@ -1912,6 +2096,7 @@ export function initAiPanel(deps = {}) {
       commandId: request.commandId,
       applyMode: request.applyMode,
       selectionTarget: request.selectionTarget,
+      context: request.context || undefined,
     })
   }
 
@@ -2126,6 +2311,9 @@ export function initAiPanel(deps = {}) {
     stopBtn?.addEventListener('click', () => requestStop())
     contextToggle?.addEventListener('click', () => toggleContext())
     $('#ai-context-insert')?.addEventListener('click', () => insertContextReference())
+    selectionActionBtn?.addEventListener('click', () => addSelectionToComposer())
+    // mousedown 不抢焦点：保住编辑器 / 预览区的选区，点击后才能读到选中文字
+    selectionActionBtn?.addEventListener('mousedown', (event) => event.preventDefault())
     $('#ai-settings')?.addEventListener('click', (event) => {
       if (event.target === settingsOverlay) closeSettings()
     })
@@ -2469,6 +2657,10 @@ export function initAiPanel(deps = {}) {
     commandAvailability: (command) => commandAvailabilityFor(command),
     /** 执行指令（发送消息）；返回是否已发起 */
     runCommand: (commandId) => runCommand(commandId),
+    /** 把当前选中文本作为引用加入输入框（浮动按钮 / 右键菜单入口） */
+    addSelectionToComposer: () => addSelectionToComposer(),
+    /** 选区变化后刷新「添加到对话」浮动按钮；{ hide: true } 用于滚动中临时隐藏 */
+    updateSelectionAction: (rect, options) => updateSelectionAction(rect, options),
     /** 从设置重新加载指令列表（设置被外部更新后调用） */
     reloadCommands: () => {
       reloadCommands()

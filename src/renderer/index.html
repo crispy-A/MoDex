@@ -307,6 +307,7 @@
 
           <div class="ai-composer-wrap">
             <div class="ai-composer-box">
+              <div id="ai-composer-chips" class="ai-composer-chips" hidden></div>
               <textarea
                 id="ai-composer"
                 rows="2"
@@ -575,6 +576,11 @@
       </footer>
 
       <div id="toasts" aria-live="polite"></div>
+      <!-- 选中文本后的浮动按钮：把选中内容作为引用加入 AI 对话（Codex 式） -->
+      <button id="ai-selection-action" type="button" hidden>
+        <span data-icon="ai" aria-hidden="true"></span>
+        <span>添加到对话</span>
+      </button>
       <ul id="context-menu" hidden></ul>
       <ul id="app-menu" role="menu" aria-label="应用菜单" hidden></ul>
       <ul id="app-submenu" role="menu" aria-label="预览样式" hidden></ul>

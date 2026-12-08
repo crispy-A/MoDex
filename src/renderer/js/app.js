@@ -852,6 +852,16 @@ function openEditorContextMenu(event) {
   const commands = aiCommandsForMenu()
   if (commands.length) {
     items.push({ separator: true })
+    // 有选中文字（编辑器或预览区）时优先提供「添加到对话」：把选区作为引用放进 AI 输入框（Codex 式）
+    const aiHasSelection = String(getAiDocumentContext().selectionText || '').trim().length > 0
+    if (aiHasSelection && aiPanel?.getMode?.() !== 'closed') {
+      items.push({
+        label: '添加到 AI 对话',
+        icon: 'ai',
+        hint: '引用选中内容',
+        onSelect: () => aiPanel?.addSelectionToComposer?.(),
+      })
+    }
     for (const command of commands) {
       const availability = aiPanel?.commandAvailability?.(command) || { ok: true }
       items.push({
@@ -2048,11 +2058,15 @@ function wireEvents() {
   for (const eventName of ['select', 'keyup', 'mouseup', 'focus']) {
     editorInput?.addEventListener(eventName, () => scheduleAiContextRefresh())
   }
-  // 预览模式下用鼠标在预览区选中文字，也要刷新 AI 面板的选区状态（textarea 此时是隐藏的）
+  // 预览模式下用鼠标在预览区选中文字，也要刷新 AI 面板的选区状态（textarea 此时是隐藏的）；
+  // 面板的 refreshContext 会顺带定位「添加到对话」浮动按钮
   const previewPane = $('#preview-pane')
   for (const eventName of ['mouseup', 'keyup']) {
     previewPane?.addEventListener(eventName, () => scheduleAiContextRefresh())
   }
+  // 滚动时选区位置变化：先隐藏浮动按钮，等下一次 mouseup / 键盘操作再重新定位
+  editorInput?.addEventListener('scroll', () => aiPanel?.updateSelectionAction?.(null, { hide: true }))
+  previewPane?.addEventListener('scroll', () => aiPanel?.updateSelectionAction?.(null, { hide: true }))
   // 编辑器右键：原生编辑命令 + AI 指令（textarea 默认菜单替换为自绘，与侧栏/应用菜单一致）
   editorInput?.addEventListener('contextmenu', openEditorContextMenu)
   // 拖文件到编辑器之外（预览 / 侧栏 / 空白处）：阻止 Chromium 默认的「导航到文件」，

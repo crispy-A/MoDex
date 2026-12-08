@@ -4191,6 +4191,133 @@ body.is-resizing {
   outline-offset: 1px;
 }
 
+/* ---------- 引用 chip：选中文本「添加到对话」后显示在输入框上方 ---------- */
+.ai-composer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 2px 7px;
+}
+
+.ai-quote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 6px 4px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ai-quote-chip-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.ai-quote-chip-icon .icon-svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ai-quote-chip-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ai-quote-chip-label {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ai-quote-chip-preview {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-quote-chip-count {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-family: var(--mono-font);
+  font-size: 9.5px;
+}
+
+.ai-quote-chip-remove {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.ai-quote-chip-remove:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.ai-quote-chip-remove .icon-svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* ---------- 选区浮动按钮「添加到对话」 ---------- */
+#ai-selection-action {
+  position: fixed;
+  z-index: 210;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--elevated);
+  box-shadow: var(--shadow-menu);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  animation: qm-pop-in 120ms var(--ease);
+  transform-origin: top center;
+}
+
+#ai-selection-action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+#ai-selection-action .icon-svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* 测量 textarea 选区位置用的镜像层：不可见、不占布局 */
+.ai-selection-mirror {
+  position: absolute;
+  top: 0;
+  left: -9999px;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+}
+
 #ai-composer {
   display: block;
   width: 100%;
