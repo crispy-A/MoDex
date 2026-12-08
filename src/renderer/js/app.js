@@ -20,6 +20,7 @@ import {
   isAbsolutePath,
   normalizeForCompare,
   rebasePath,
+  collectImageFiles,
 } from './util.js'
 import { icons } from './icons.js'
 import { initEditor } from './editor.js'
@@ -231,6 +232,7 @@ const ctx = {
   },
   copyText,
   onContentChange: handleContentChange,
+  onImagesPasted: handleImagesPasted,
   onCursorChange: (line, column) => {
     if (ui.statusPos) ui.statusPos.textContent = `行 ${line}, 列 ${column}`
   },
@@ -716,6 +718,75 @@ function applyAiResult(mode, text, target = null) {
 /** 当前可用的 AI 指令（自定义 + 内置），供右键菜单渲染 */
 function aiCommandsForMenu() {
   return aiPanel?.getCommands?.() || []
+}
+
+/** 把 File 读成 base64（不走 FileReader 的 data: 前缀） */
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || '').replace(/^data:[^;]*;base64,/, ''))
+    reader.onerror = () => reject(reader.error || new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+/**
+ * 粘贴 / 拖入图片：保存到文档目录下的 assets/，并在发送时的光标 / 选区处插入 Markdown 引用。
+ * - 未命名文档：先走另存为（复用 saveDocument），用户取消则中止、不写图
+ * - 多张按顺序插入，每张独占一行；单张且当前行有内容时前后补换行
+ * - 任一张失败只提示该张，不影响其它
+ * @param {File[]} images
+ * @param {{ start: number, end: number }} target 发送时的选区（粘贴后光标可能已变）
+ */
+async function handleImagesPasted(images, target) {
+  if (!state.doc || !Array.isArray(images) || images.length === 0) return
+  if (typeof api?.saveImage !== 'function') {
+    toast?.error('当前版本不支持粘贴图片')
+    return
+  }
+  if (!state.doc.path) {
+    toast?.info('请先保存文档，再粘贴图片')
+    const saved = await saveDocument()
+    if (!saved || !state.doc?.path) return
+  }
+  const dirPath = api.dirname(state.doc.path)
+  const docPathAtSend = state.doc.path
+  const refs = []
+  for (const image of images.slice(0, 20)) {
+    const mime = String(image.type || '').toLowerCase()
+    if (!mime.startsWith('image/')) continue
+    let base64
+    try {
+      base64 = await readFileAsBase64(image)
+    } catch (error) {
+      toast?.error(`读取图片失败：${error?.message || error}`)
+      continue
+    }
+    const result = await api.saveImage(dirPath, mime, base64)
+    if (!result || result.ok === false) {
+      toast?.error(result?.error || `保存图片失败：${image.name || mime}`)
+      continue
+    }
+    const alt = (image.name || 'image').replace(/\.[^.]+$/, '').replace(/[[\]\n]/g, ' ').trim().slice(0, 60) || 'image'
+    refs.push(`![${alt}](${result.relative})`)
+  }
+  if (!refs.length) return
+  if (state.viewMode === 'preview') setViewMode('split')
+  // 在发送时的选区处插入；期间切换了文档则放弃旧位置，改用当前光标
+  const selection = editor.getSelection()
+  const sameDoc = state.doc && state.doc.path === docPathAtSend
+  const start = sameDoc && target && Number.isInteger(target.start) ? target.start : selection.start
+  const end = sameDoc && target && Number.isInteger(target.end) ? target.end : selection.end
+  const value = editor.getContent()
+  const before = value.slice(0, start)
+  const after = value.slice(end)
+  const needsLeadingBreak = before.length > 0 && !before.endsWith('\n')
+  const needsTrailingBreak = after.length > 0 && !after.startsWith('\n')
+  const text = `${needsLeadingBreak ? '\n' : ''}${refs.join('\n')}${needsTrailingBreak ? '\n' : ''}`
+  editor.replaceRange(start, end, text)
+  if (refs.length === 1) toast?.success('已插入图片')
+  else toast?.success(`已插入 ${refs.length} 张图片`)
+  scheduleAnalysis()
 }
 
 /** 编辑器右键菜单：原生编辑命令 + AI 指令（带 AI · 前缀，禁用态显示原因） */
@@ -1932,6 +2003,19 @@ function wireEvents() {
   }
   // 编辑器右键：原生编辑命令 + AI 指令（textarea 默认菜单替换为自绘，与侧栏/应用菜单一致）
   editorInput?.addEventListener('contextmenu', openEditorContextMenu)
+  // 拖文件到编辑器之外（预览 / 侧栏 / 空白处）：阻止 Chromium 默认的「导航到文件」，
+  // 图片交给编辑器同一套插入逻辑，其它文件忽略
+  document.addEventListener('dragover', (event) => {
+    if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files')) event.preventDefault()
+  })
+  document.addEventListener('drop', (event) => {
+    if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes('Files')) return
+    event.preventDefault()
+    const target = event.target instanceof Element ? event.target : null
+    if (target?.closest('#editor')) return // 编辑器自己处理
+    const files = collectImageFiles(event.dataTransfer)
+    if (files.length && state.doc) void handleImagesPasted(files, null)
+  })
   bindResizers()
   bindApiEvents()
   const media = window.matchMedia?.('(prefers-color-scheme: dark)')

@@ -5,7 +5,7 @@
  * 通过 ctx 与 app 层通信，不直接碰其它模块。
  */
 
-import { $, clamp } from './util.js'
+import { $, clamp, hasImageItem, collectImageFiles } from './util.js'
 
 /** 查找匹配构建（大小写不敏感、普通子串） */
 function collectMatches(value, query) {
@@ -417,6 +417,40 @@ export function initEditor(ctx = {}) {
   textarea.addEventListener('scroll', () => {
     if (syncing) return
     ctx.onEditorScroll?.(getScrollRatio())
+  })
+
+  // -------------------------------------------------------------------------
+  // 粘贴 / 拖入图片：拦截后交给 ctx.onImagesPasted（app 层负责落盘并插入引用）
+  // -------------------------------------------------------------------------
+
+  function handleImageTransfer(dataTransfer) {
+    const images = collectImageFiles(dataTransfer)
+    if (!images.length) return false
+    if (typeof ctx.onImagesPasted !== 'function') return false
+    ctx.onImagesPasted(images, getSelection())
+    return true
+  }
+
+  textarea.addEventListener('paste', (event) => {
+    if (!event.clipboardData) return
+    // 只有剪贴板里确实有图片时才拦截；纯文本粘贴走原生行为
+    if (handleImageTransfer(event.clipboardData)) event.preventDefault()
+  })
+
+  textarea.addEventListener('dragover', (event) => {
+    if (!event.dataTransfer) return
+    if (hasImageItem(event.dataTransfer)) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'copy'
+    }
+  })
+
+  textarea.addEventListener('drop', (event) => {
+    if (!event.dataTransfer) return
+    if (handleImageTransfer(event.dataTransfer)) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
   })
 
   bindFindBar()

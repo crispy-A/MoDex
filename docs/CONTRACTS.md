@@ -174,6 +174,13 @@ window.api = {
     ext: string, size: number, mtimeMs: number
   }>>
   setRoots(rootPaths: string[]): Promise<{ ok: true, watched: string[] }>   // 同步多根监听集合（多文件夹工作区），返回实际监听中的根
+  /**
+   * 粘贴 / 拖入的图片落盘：写到 dirPath/assets/ 下，文件名 paste-YYYYMMDD-HHMMSS-<sha256 前 6 位>.<ext>。
+   * - dirPath 必须是当前活动文档所在目录（未命名文档先另存为），否则 EACCES
+   * - mime 只接受 image/png|jpeg|gif|webp|svg+xml|bmp|avif（扩展名由 mime 决定，不信任调用方）；base64 ≤ 20 MB
+   * - 同名（同秒 + 同内容）已存在视为成功，不覆盖；返回 relative 供插入 Markdown
+   */
+  saveImage(dirPath: string, mime: string, base64: string): Promise<Result<{ path: string, relative: string, size: number }>>
 
   // ---- Shell ----
   revealInExplorer(targetPath: string): Promise<void>

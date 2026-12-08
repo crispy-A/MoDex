@@ -233,6 +233,29 @@ export function normalizeFontSize(size) {
 }
 
 // ---------------------------------------------------------------------------
+// 剪贴板 / 拖放中的图片
+// ---------------------------------------------------------------------------
+
+/** DataTransfer 里是否有图片项（dragover 阶段 getAsFile 可能为 null，只看 type） */
+export function hasImageItem(dataTransfer) {
+  const items = dataTransfer ? Array.from(dataTransfer.items || []) : []
+  return items.some((item) => item.kind === 'file' && /^image\//i.test(item.type || ''))
+}
+
+/** 从 DataTransfer 里收集图片 File（按 MIME 过滤）；文本等其它内容被忽略 */
+export function collectImageFiles(dataTransfer) {
+  const items = dataTransfer ? Array.from(dataTransfer.items || []) : []
+  const images = []
+  for (const item of items) {
+    if (item.kind !== 'file') continue
+    if (!/^image\//i.test(item.type || '')) continue
+    const file = item.getAsFile()
+    if (file) images.push(file)
+  }
+  return images
+}
+
+// ---------------------------------------------------------------------------
 // 剪贴板
 // ---------------------------------------------------------------------------
 

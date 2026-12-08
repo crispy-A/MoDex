@@ -317,3 +317,55 @@ test('mapError：已知与未知错误码都返回中文说明', () => {
   assert.equal(svc.mapError({ code: 'EWEIRD' }, 'D:\\a').code, 'UNKNOWN')
   assert.equal(svc.mapError(null, 'D:\\a').code, 'UNKNOWN')
 })
+
+test('saveImage：按 MIME 落盘到 assets/，返回相对引用；同名重复粘贴复用文件', async (t) => {
+  const dir = await makeTempDir(t)
+  const png = Buffer.from('89504e470d0a1a0a', 'hex')
+  const fixedNow = () => new Date(2026, 11, 5, 14, 4, 43)
+
+  const first = await svc.saveImage(dir, { mime: 'image/png', data: png }, { now: fixedNow })
+  assert.equal(first.ok, true)
+  assert.match(first.relative, /^assets\/paste-20261205-140443-[0-9a-f]{6}\.png$/)
+  assert.equal(first.path, path.join(dir, 'assets', path.basename(first.relative)))
+  assert.deepEqual(await fsp.readFile(first.path), png)
+  assert.equal(first.size, png.length)
+
+  // 同一张图再粘一次：文件名相同（同秒 + 同哈希），不报错、不产生第二个文件
+  const second = await svc.saveImage(dir, { mime: 'image/png', data: png }, { now: fixedNow })
+  assert.equal(second.ok, true)
+  assert.equal(second.relative, first.relative)
+  const files = await fsp.readdir(path.join(dir, 'assets'))
+  assert.equal(files.length, 1)
+
+  // base64 入参等价；jpeg 映射为 .jpg
+  const jpeg = Buffer.from('ffd8ffe0', 'hex')
+  const third = await svc.saveImage(dir, { mime: 'image/jpeg', base64: jpeg.toString('base64') })
+  assert.equal(third.ok, true)
+  assert.ok(third.relative.endsWith('.jpg'))
+  assert.deepEqual(await fsp.readFile(third.path), jpeg)
+})
+
+test('saveImage：拒绝不支持的 MIME、空数据、超限数据；目录不存在报错', async (t) => {
+  const dir = await makeTempDir(t)
+  assert.equal((await svc.saveImage(dir, { mime: 'text/plain', data: Buffer.from('x') })).code, 'UNSUPPORTED_IMAGE')
+  assert.equal((await svc.saveImage(dir, { mime: 'image/x-icon', data: Buffer.from('x') })).code, 'UNSUPPORTED_IMAGE')
+  assert.equal((await svc.saveImage(dir, { mime: 'image/png', data: Buffer.alloc(0) })).code, 'EINVAL')
+  assert.equal((await svc.saveImage(dir, { mime: 'image/png', data: null })).code, 'EINVAL')
+  assert.equal((await svc.saveImage(dir, { mime: 'image/png', data: Buffer.alloc(svc.MAX_IMAGE_BYTES + 1) })).code, 'IMAGE_TOO_LARGE')
+  assert.equal((await svc.saveImage(path.join(dir, 'missing'), { mime: 'image/png', data: Buffer.from('x') })).code, 'ENOENT')
+  assert.equal((await svc.saveImage('relative', { mime: 'image/png', data: Buffer.from('x') })).code, 'EINVAL')
+  // SVG 允许：预览经 app://file 加载带 default-src 'none'，不会执行脚本
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')
+  const result = await svc.saveImage(dir, { mime: 'image/svg+xml', data: svg })
+  assert.equal(result.ok, true)
+  assert.ok(result.relative.endsWith('.svg'))
+})
+
+test('makeImageFileName：时间戳 + 内容哈希，扩展名跟随 MIME', () => {
+  const data = Buffer.from('abc')
+  const now = () => new Date(2026, 0, 2, 3, 4, 5)
+  const name = svc.makeImageFileName(data, '.webp', now)
+  assert.match(name, /^paste-20260102-030405-[0-9a-f]{6}\.webp$/)
+  // 内容不同则哈希不同
+  assert.notEqual(svc.makeImageFileName(Buffer.from('abd'), '.webp', now), name)
+})

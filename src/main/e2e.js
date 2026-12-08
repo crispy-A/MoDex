@@ -949,6 +949,96 @@ async function runE2E({ win, cli, paths }) {
       await run('reopen-sample-after-autosave', `await window.__qm.openPath(${JSON.stringify(sampleFile)}); return true`)
       await delay(600)
 
+      // 7b. 粘贴图片：拦截 paste → 落盘到 assets/ → 在光标处插入相对引用；纯文本粘贴不受影响
+      const pasteImageFlow = await run(
+        'paste-image',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         const before = editor.value;
+         const pos = before.indexOf('## 列表');
+         editor.setSelectionRange(pos, pos);
+         // 合成一张 1x1 PNG 的 File 与 ClipboardEvent（Chromium 支持 clipboardData 入参）
+         const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+         const file = new File([bytes], 'clip.png', { type: 'image/png' });
+         const dt = new DataTransfer();
+         dt.items.add(file);
+         const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+         const dispatched = editor.dispatchEvent(event);
+         await new Promise((resolve) => setTimeout(resolve, 900));
+         const after = editor.value;
+         // 纯文本粘贴：不应被拦截（合成事件不触发原生插入，只验证没被 preventDefault）
+         const textDt = new DataTransfer();
+         textDt.setData('text/plain', 'PLAIN');
+         const textEvent = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: textDt });
+         const textDispatched = editor.dispatchEvent(textEvent);
+         return {
+           defaultPrevented: event.defaultPrevented,
+           dispatched, // preventDefault 后 dispatchEvent 返回 false
+           inserted: /!\\[clip\\]\\(assets\\/paste-\\d{8}-\\d{6}-[0-9a-f]{6}\\.png\\)/.test(after),
+           // 前一行以换行结尾 => 不补前导换行，引用正好落在 pos；后文以 ## 开头 => 补一个尾随换行
+           atCursor: after.indexOf('![clip](assets/paste-') === pos && after.slice(pos).match(/^!\\[clip\\]\\(assets\\/paste-[^)]+\\)\\n## 列表/) !== null,
+           prefixKept: after.startsWith(before.slice(0, pos)),
+           suffixKept: after.endsWith(before.slice(pos)),
+           textNotPrevented: textDispatched === true && !textEvent.defaultPrevented,
+           dirty: document.getElementById('app').dataset.dirty,
+         }`
+      )
+      let pasteDisk = null
+      try {
+        const assetsDir = path.join(path.dirname(sampleFile), 'assets')
+        const assets = await fsp.readdir(assetsDir)
+        const pasted = assets.find((name) => /^paste-\d{8}-\d{6}-[0-9a-f]{6}\.png$/.test(name))
+        pasteDisk = {
+          pasted: Boolean(pasted),
+          size: pasted ? (await fsp.stat(path.join(assetsDir, pasted))).size : 0,
+          diagramKept: assets.includes('diagram.svg'),
+        }
+      } catch (err) {
+        fail('read-pasted-image', err)
+      }
+      assert(
+        '粘贴图片被拦截并在光标处插入 assets/ 相对引用（前后文不变，文档标记未保存）',
+        pasteImageFlow &&
+          pasteImageFlow.defaultPrevented === true &&
+          pasteImageFlow.dispatched === false &&
+          pasteImageFlow.inserted === true &&
+          pasteImageFlow.atCursor === true &&
+          pasteImageFlow.prefixKept === true &&
+          pasteImageFlow.suffixKept === true &&
+          pasteImageFlow.dirty === 'true',
+        pasteImageFlow
+      )
+      assert(
+        '粘贴的图片已落盘到 assets/（不覆盖已有 diagram.svg），纯文本粘贴不被拦截',
+        pasteDisk && pasteDisk.pasted === true && pasteDisk.size === 70 && pasteDisk.diagramKept === true &&
+          pasteImageFlow.textNotPrevented === true,
+        { disk: pasteDisk, text: pasteImageFlow && { notPrevented: pasteImageFlow.textNotPrevented } }
+      )
+      // 预览能解析相对路径并通过 app://file 加载
+      const pastePreview = await run(
+        'paste-image-preview',
+        `await window.__qm.setViewMode('split');
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const img = [...document.querySelectorAll('#preview-pane img')].find((node) => /paste-\\d{8}-\\d{6}/.test(node.getAttribute('src') || ''));
+         if (!img) return { found: false };
+         const loaded = img.complete && img.naturalWidth > 0 ? true : await new Promise((resolve) => { img.onload = () => resolve(true); img.onerror = () => resolve(false); setTimeout(() => resolve(false), 3000); });
+         return { found: true, src: img.getAttribute('src'), loaded, width: img.naturalWidth };`
+      )
+      assert('预览通过 app://file 加载粘贴的图片', pastePreview && pastePreview.found === true && pastePreview.loaded === true && pastePreview.width === 1, pastePreview)
+      // 撤销插入的引用（图片文件保留在磁盘，不影响后续步骤），文档回到干净状态
+      const pasteCleanup = await run(
+        'paste-image-cleanup',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         document.execCommand('undo');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         return {
+           restored: !editor.value.includes('![clip](assets/paste-'),
+           clean: document.getElementById('app').dataset.dirty === 'false',
+         }`
+      )
+      assert('Ctrl+Z 撤销图片引用后文档回到干净状态', pasteCleanup && pasteCleanup.restored === true && pasteCleanup.clean === true, pasteCleanup)
+
       // 8. 右键菜单
       const contextTest = await run(
         'context-menu',

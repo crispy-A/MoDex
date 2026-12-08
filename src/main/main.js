@@ -765,6 +765,23 @@ function registerIpc() {
 
   handle('fs:path-info', async (_event, targetPath) => fsService.pathInfo(targetPath))
 
+  handle('fs:save-image', async (_event, payload = {}) => {
+    const dirPath = typeof payload.dirPath === 'string' ? path.resolve(payload.dirPath) : ''
+    if (!dirPath || !path.isAbsolute(dirPath)) return fsService.fail('EINVAL', '文档目录必须是绝对路径')
+    // 只允许写进「已打开的某个根」或「当前活动文档所在目录」，防止渲染层把文件写到任意位置
+    const activeDir = activeFilePath ? path.dirname(activeFilePath) : null
+    const allowed =
+      Boolean(rootForPath(dirPath)) ||
+      (activeDir ? activeDir.toLowerCase() === dirPath.toLowerCase() : false)
+    if (!allowed) return fsService.fail('EACCES', '只能把图片保存到当前文档所在目录')
+    const result = await fsService.saveImage(dirPath, {
+      mime: payload.mime,
+      base64: payload.base64,
+    })
+    if (result.ok) notifyTreeChanged(result.path)
+    return result
+  })
+
   handle('fs:set-roots', async (_event, rootPaths) => {
     if (!Array.isArray(rootPaths)) return fsService.fail('EINVAL', '根目录列表必须是数组')
     const normalized = []

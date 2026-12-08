@@ -63,6 +63,8 @@ const api = {
   rename: (targetPath, newName) => invoke('fs:rename', { targetPath, newName }),
   remove: (targetPath) => invoke('fs:remove', targetPath),
   pathInfo: (targetPath) => invoke('fs:path-info', targetPath),
+  /** 粘贴/拖入的图片保存到文档目录下的 assets/，返回 { ok, relative } 供插入 Markdown */
+  saveImage: (dirPath, mime, base64) => invoke('fs:save-image', { dirPath, mime, base64 }),
   setActiveFile: (targetPath) => invoke('fs:set-active-file', targetPath || null),
   setRoots: (rootPaths) => invoke('fs:set-roots', rootPaths),
 

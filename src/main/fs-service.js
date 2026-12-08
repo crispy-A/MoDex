@@ -8,11 +8,26 @@
 const fs = require('node:fs')
 const fsp = fs.promises
 const path = require('node:path')
+const crypto = require('node:crypto')
 const { hasUtf8Bom, stripUtf8Bom, makeFileVersion } = require('./file-version.js')
 
 const MAX_TEXT_BYTES = 5 * 1024 * 1024
 const MAX_NAME_LENGTH = 200
 const MARKDOWN_EXTS = new Set(['.md', '.markdown'])
+/** 粘贴/拖入图片的单文件上限（与 app://file 代理的 30 MB 对齐，略留余量） */
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+/** 图片落到文档目录下的这个子目录（不存在则创建） */
+const IMAGE_ASSET_DIR = 'assets'
+/** MIME -> 扩展名；只接受这些类型，其余（如 image/x-icon、未知）一律拒绝 */
+const IMAGE_MIME_EXTENSIONS = Object.freeze({
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/svg+xml': '.svg',
+  'image/bmp': '.bmp',
+  'image/avif': '.avif',
+})
 
 // Windows 文件/文件夹名非法字符与保留名
 const INVALID_NAME_CHARS = /[\\/:*?"<>|\u0000-\u001f]/
@@ -36,6 +51,8 @@ const ERROR_TEXT = {
   TOO_LARGE: '文件超过 5 MB 文本上限',
   BAD_ENCODING: '文件不是有效的 UTF-8 文本',
   NOT_MARKDOWN: '新建文件必须使用 .md 或 .markdown 扩展名',
+  IMAGE_TOO_LARGE: '图片超过 20 MB 上限',
+  UNSUPPORTED_IMAGE: '不支持的图片类型（支持 PNG / JPEG / GIF / WebP / SVG / BMP / AVIF）',
   UNKNOWN: '操作失败',
 }
 
@@ -262,6 +279,75 @@ async function createFile(dirPath, name, content = '') {
   }
 }
 
+/**
+ * 生成图片文件名：paste-YYYYMMDD-HHMMSS-<内容哈希前 6 位>.<ext>
+ * 同一张图在同一秒内重复粘贴会得到同名，写入时按「已存在即成功」处理，不会产生两个副本。
+ * @param {Buffer|Uint8Array} data
+ * @param {string} ext 含点，如 '.png'
+ * @param {() => Date} [now]
+ */
+function makeImageFileName(data, ext, now = () => new Date()) {
+  const date = now()
+  const pad = (value, length = 2) => String(value).padStart(length, '0')
+  const stamp =
+    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
+    `-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+  const digest = crypto.createHash('sha256').update(data).digest('hex').slice(0, 6)
+  return `paste-${stamp}-${digest}${ext}`
+}
+
+/**
+ * 保存粘贴 / 拖入的图片到 `<dirPath>/assets/`，返回可用于 Markdown 的相对引用。
+ * - 只接受 IMAGE_MIME_EXTENSIONS 里的 MIME，按 MIME 决定扩展名（不信任调用方给的文件名）
+ * - 单文件 ≤ 20 MB；目录不存在时创建；写入用 wx（不覆盖已有文件，同名视为已存在成功）
+ * @param {string} dirPath 文档所在目录（绝对路径）
+ * @param {{ mime?: string, data?: Buffer|Uint8Array, base64?: string }} payload
+ * @param {{ now?: () => Date }} [options] 时间来源（单测注入）
+ * @returns {Promise<{ ok: true, path: string, relative: string, size: number } | { ok: false, code: string, error: string }>}
+ */
+async function saveImage(dirPath, payload = {}, options = {}) {
+  const dirError = await assertDirectory(dirPath)
+  if (dirError) return dirError
+
+  const ext = IMAGE_MIME_EXTENSIONS[String(payload.mime || '').toLowerCase()]
+  if (!ext) return fail('UNSUPPORTED_IMAGE', ERROR_TEXT.UNSUPPORTED_IMAGE)
+
+  let data = payload.data
+  if (data == null && typeof payload.base64 === 'string') {
+    try {
+      data = Buffer.from(payload.base64, 'base64')
+    } catch {
+      return fail('EINVAL', '图片数据不是合法的 base64')
+    }
+  }
+  if (!(data instanceof Uint8Array) || data.length === 0) return fail('EINVAL', '图片数据为空')
+  if (data.length > MAX_IMAGE_BYTES) return fail('IMAGE_TOO_LARGE', ERROR_TEXT.IMAGE_TOO_LARGE)
+
+  const assetsDir = path.join(dirPath, IMAGE_ASSET_DIR)
+  try {
+    await fsp.mkdir(assetsDir, { recursive: true })
+  } catch (err) {
+    return mapError(err, assetsDir)
+  }
+
+  const fileName = makeImageFileName(data, ext, options.now)
+  const filePath = path.join(assetsDir, fileName)
+  try {
+    await fsp.writeFile(filePath, data, { flag: 'wx' })
+  } catch (err) {
+    if (err.code !== 'EEXIST') return mapError(err, filePath)
+    // 同名已存在（同一张图重复粘贴）：复用已有文件
+  }
+
+  const stat = await fsp.stat(filePath).catch(() => null)
+  return ok({
+    path: filePath,
+    // Markdown 里的相对引用，始终用正斜杠
+    relative: `${IMAGE_ASSET_DIR}/${fileName}`,
+    size: stat ? stat.size : data.length,
+  })
+}
+
 /** 新建文件夹（已存在则报 EEXIST） */
 async function createFolder(dirPath, name) {
   const dirError = await assertDirectory(dirPath)
@@ -410,6 +496,9 @@ async function pathInfo(targetPath) {
 
 module.exports = {
   MAX_TEXT_BYTES,
+  MAX_IMAGE_BYTES,
+  IMAGE_ASSET_DIR,
+  IMAGE_MIME_EXTENSIONS,
   MAX_NAME_LENGTH,
   ERROR_TEXT,
   fail,
@@ -420,6 +509,8 @@ module.exports = {
   listDir,
   readFile,
   writeFile,
+  saveImage,
+  makeImageFileName,
   createFile,
   createFolder,
   rename,
