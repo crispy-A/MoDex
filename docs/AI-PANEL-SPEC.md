@@ -300,6 +300,8 @@ aiCustomCommands: AiCommand[]   // 默认 []；主进程 state-store 用 ai/ai-c
 
 - 卡片 / 「/」菜单 / 右键菜单 → `aiPanel.runCommand(id)` → `sendMessage(buildCommandPrompt(command), { commandId, applyMode, forceContext: scope==='document', selectionOnly: scope==='selection', selectionTarget })`。
 - 上下文：`scope=document` 强制附带当前文档（`<当前文档 name="示例.md">`）；`scope=selection` **只附带选区**，标签为 `选中内容 · 示例.md`（无文档名时仅 `选中内容`），避免模型把片段当成整篇；`scope=none` 不附带（除非用户已打开「当前文档」开关）。
+- **选区优先于开关（手动提问同样适用）**：`buildSendContext` 的优先级为 ① 指令要求只带选区 → ② 编辑器 / 预览区当前有选中文字 → 自动附带**选区**（无论「当前文档」开关状态；选中一段再提问几乎总是问「这段」，且比整篇省 token）→ ③ 开关打开或指令要求 → 附带整篇。用户消息 meta 行显示角标 `已附选中内容` / `已附当前文档`（`contextKind` 随会话落盘），上下文 chip 与输入框 placeholder 在有选区时提示「发送时优先附带选中内容」。
+- 选区来源：编辑 / 分栏模式取 textarea 选区（带 `selectionStart/End`，手动提问的回答也提供「替换选区」）；**预览模式** textarea 隐藏，改取 `window.getSelection()` 中落在 `#preview-pane` 内的文本（`selectionFrom='preview'`，只有文本、无偏移，回答后不提供「替换选区」）。预览区 `mouseup` / `keyup` 触发面板刷新。
 - `selectionTarget = { start, end, text, path, fileName }` 是发送时的选区快照，挂在 assistant 消息与 request 上（**不落盘**：`session-snapshot.js` 的字段白名单不含它，恢复历史后没有「替换选区」按钮）。
 - 回答完成后操作行（`buildMessageActions`）：复制（有正文）；替换选区（有 `selectionTarget` 且 apply ∈ {replace, none}）；插入到光标（通用）；追加到文末（apply ∈ {append, none}）。apply 对应的按钮加 `ai-msg-action-primary`。
 - 点击 → `applyAnswerToDocument(article, mode)` → `stripAnswerChatter(message.content)` → `deps.applyAiResult(mode, text, target)`。
@@ -409,7 +411,7 @@ applyAiResult(mode: 'insert'|'append'|'replace', text: string, target?: { start,
 - `Esc`（面板内）：优先关闭模型菜单/历史弹层 → 生成中则取消 → 否则收起面板（open → closed）。escape 不得影响编辑器原有行为。
 - 模型菜单：显示两个模型 + 「AI 设置…」项；选择后更新 `api.saveSettings({ aiModel })` 与 session.model。
 - 设置弹窗：打开时 `#ai-key-input` 置空、placeholder 显示 maskedKey；保存并验证 → `api.ai.setKey` → `api.ai.testConnection()` → 成功 toast「AI 已就绪」并关闭；失败保留弹窗显示 `#ai-connection-status`。清除密钥需二次确认（复用 `api.confirmDelete` 或自定义确认）。
-- 上下文：`#ai-context-toggle` 读写 `settings.aiIncludeContext`；无打开文档时禁用并显示「未打开文档」；当前文档名与字数从渲染层文档状态取。
+- 上下文：`#ai-context-toggle` 读写 `settings.aiIncludeContext`；无打开文档时禁用并显示「未打开文档」；当前文档名与字数从渲染层文档状态取。有选中文字时 `#ai-context-meta` 显示「已选 N 字 · 发送时优先附带选中内容」（选区附带不需要打开开关）。
 - 快捷提问：点击后自动组装消息并发送（summary/outline 强制附带当前文档；polish 用选区，无选区禁用）。发送时若 `aiIncludeContext` 为真或快捷提问强制，则把 `{fileName, content}` 合并到 `ai:send` 的 messages 最后一条前？**契约**：文档上下文由渲染层放在 `messages` 之外的新字段 `context`：
 
 ```ts

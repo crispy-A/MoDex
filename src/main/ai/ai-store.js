@@ -79,6 +79,8 @@ function sanitizeMessage(raw) {
       ? raw.incompleteReason.slice(0, 200)
       : undefined
   const durationMs = Number.isFinite(Number(raw.durationMs)) && Number(raw.durationMs) >= 0 ? Math.round(Number(raw.durationMs)) : undefined
+  // 用户消息随附的上下文类型（selection / document），恢复历史后用于显示「已附选中内容」角标
+  const contextKind = ['selection', 'document'].includes(raw.contextKind) ? raw.contextKind : undefined
   const message = {
     id: safeId(raw.id, 'm'),
     role,
@@ -93,6 +95,7 @@ function sanitizeMessage(raw) {
   // 截断原因（达到输出上限等）必须保留，否则恢复历史后「回答被截断」的说明会丢失
   if (incompleteReason) message.incompleteReason = incompleteReason
   if (durationMs !== undefined) message.durationMs = durationMs
+  if (contextKind) message.contextKind = contextKind
   return message
 }
 

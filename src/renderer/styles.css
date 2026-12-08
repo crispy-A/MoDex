@@ -3754,6 +3754,22 @@ body.is-resizing {
   height: 12px;
 }
 
+/* 用户消息的上下文角标：这条消息随附了「选中内容」还是「当前文档」 */
+.ai-msg-context {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--muted);
+  font-family: var(--ui-font);
+  font-size: 9.5px;
+  line-height: 14px;
+}
+
+.ai-msg-context[data-context-kind="selection"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .ai-msg-body {
   width: 100%;
   color: var(--text);

@@ -24,6 +24,8 @@ export const SESSION_MESSAGE_FIELDS = Object.freeze([
   'error',
   'durationMs',
   'createdAt',
+  // 用户消息随附的上下文类型（selection / document），用于恢复后显示角标
+  'contextKind',
 ])
 
 function nonEmptyString(value) {
@@ -52,6 +54,7 @@ export function snapshotMessage(message, now = Date.now) {
     error: message.error || undefined,
     durationMs: Number(message.durationMs) || undefined,
     createdAt: message.createdAt || now(),
+    contextKind: nonEmptyString(message.contextKind),
   }
 }
 

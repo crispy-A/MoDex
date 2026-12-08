@@ -415,6 +415,7 @@ export function initAiPanel(deps = {}) {
       : '未打开文档'
     if (contextMeta) {
       if (!hasDoc) contextMeta.textContent = ''
+      else if (selectionText) contextMeta.textContent = `已选 ${selectionText.length} 字 · 发送时优先附带选中内容`
       else if (checked) contextMeta.textContent = `约 ${wordCount} 字 · 随消息发送`
       else contextMeta.textContent = `约 ${wordCount} 字`
     }
@@ -430,7 +431,7 @@ export function initAiPanel(deps = {}) {
     if (!aiAvailable) composer.placeholder = 'AI 功能未就绪'
     else if (!hasKey) composer.placeholder = '配置 API Key 后开始对话'
     else if (!hasDoc) composer.placeholder = '向 AI 提问…'
-    else if (selectionText) composer.placeholder = '向 AI 提问，或润色选中的文字…'
+    else if (selectionText) composer.placeholder = '已选中文字：提问时会一并附带给 AI…'
     else composer.placeholder = '向 AI 提问，或让它改写当前文档…'
     if (!settings.aiIncludeContext && hasDoc) return
   }
@@ -1296,7 +1297,14 @@ export function initAiPanel(deps = {}) {
   function buildMeta(message) {
     const meta = el('div', { className: 'ai-msg-meta' })
     if (message.role === 'user') {
-      meta.textContent = formatTime(message.createdAt)
+      // 显示这条消息随附了什么上下文，让「选中即附带」对用户可见
+      const contextTag = userContextTag(message)
+      if (contextTag) {
+        meta.append(
+          el('span', { className: 'ai-msg-context', dataset: { contextKind: contextTag.kind }, text: contextTag.label })
+        )
+      }
+      meta.append(el('span', { text: formatTime(message.createdAt) }))
     } else {
       meta.append(
         el('span', { html: icons.ai, className: 'ai-msg-meta-icon', 'aria-hidden': 'true' }),
@@ -1306,6 +1314,14 @@ export function initAiPanel(deps = {}) {
       )
     }
     return meta
+  }
+
+  /** 用户消息的上下文角标：选中内容 / 当前文档；没有上下文返回 null */
+  function userContextTag(message) {
+    const kind = typeof message.contextKind === 'string' ? message.contextKind : 'none'
+    if (kind === 'selection') return { kind, label: '已附选中内容' }
+    if (kind === 'document') return { kind, label: '已附当前文档' }
+    return null
   }
 
   function ensureReasoning(article, message) {
@@ -1552,19 +1568,32 @@ export function initAiPanel(deps = {}) {
       .map((message) => ({ role: message.role, content: String(message.content) }))
   }
 
+  /**
+   * 组装随消息发送的上下文。优先级：
+   * 1. 指令要求只带选区（selectionOnly）→ 只带选区
+   * 2. 用户在编辑器 / 预览区选中了文字 → **自动附带选区**（无论「当前文档」开关是否打开）：
+   *    用户选中一段再提问，几乎总是想问「这段」，而不是整篇；选区也比整篇省 token
+   * 3. 「当前文档」开关打开或指令要求带文档 → 带整篇
+   * 选区标签注明「选中内容 · 文件名」，避免模型把片段当成整篇文档。
+   */
   function buildSendContext({ forceContext = false, selectionOnly = false } = {}) {
     const doc = docContext()
     const settings = currentSettings()
+    const selectionText = String(doc.selectionText || '')
     if (selectionOnly) {
-      const selectionText = String(doc.selectionText || '')
       if (!selectionText.trim()) return undefined
-      // 只带选区：标签注明「选中内容」并附文档名，避免模型把这段当成整篇文档
-      const fileName = doc.fileName ? `选中内容 · ${doc.fileName}` : '选中内容'
-      return { fileName, content: selectionText }
+      return { fileName: selectionLabel(doc), content: selectionText, kind: 'selection' }
+    }
+    if (selectionText.trim()) {
+      return { fileName: selectionLabel(doc), content: selectionText, kind: 'selection' }
     }
     if (!forceContext && !settings.aiIncludeContext) return undefined
     if (!doc.fileName || typeof doc.content !== 'string' || !doc.content.trim()) return undefined
-    return { fileName: doc.fileName, content: doc.content }
+    return { fileName: doc.fileName, content: doc.content, kind: 'document' }
+  }
+
+  function selectionLabel(doc) {
+    return doc.fileName ? `选中内容 · ${doc.fileName}` : '选中内容'
   }
 
   function setGenerating(generating) {
@@ -1614,6 +1643,13 @@ export function initAiPanel(deps = {}) {
     }
 
     if (!currentSession) currentSession = createSession(content)
+    // 先算上下文与选区快照，用户消息上要显示「已附带选中内容 / 当前文档」
+    const context = buildSendContext(options)
+    const contextKind = context ? (context.kind || 'document') : 'none'
+    // 手动提问时若编辑器里有选区，也记录选区快照：回答后可直接「替换选区」
+    const selectionTarget =
+      options.selectionTarget ||
+      (contextKind === 'selection' && docContext().selectionFrom === 'editor' ? selectionTargetFromDoc(docContext()) : null)
     if (options.appendUser !== false) {
       const userMessage = {
         id: genId('m'),
@@ -1621,6 +1657,8 @@ export function initAiPanel(deps = {}) {
         content,
         status: 'done',
         createdAt: Date.now(),
+        contextKind,
+        commandId: options.commandId || null,
       }
       currentSession.messages.push(userMessage)
       currentSession.updatedAt = Date.now()
@@ -1632,7 +1670,6 @@ export function initAiPanel(deps = {}) {
 
     const messages = buildMessagesForRequest()
     if (!messages.length) return
-    const context = buildSendContext(options)
     const applyMode = COMMAND_APPLIES.includes(options.applyMode) ? options.applyMode : 'none'
     const command = options.commandId ? findCommand(commands, options.commandId) : null
     const assistantMessage = {
@@ -1647,7 +1684,7 @@ export function initAiPanel(deps = {}) {
       error: null,
       // 写回相关（不落盘）：默认去向 + 选区快照；指令名用于消息头角标
       applyMode,
-      selectionTarget: options.selectionTarget || null,
+      selectionTarget,
       commandId: command?.id || null,
     }
     currentSession.messages.push(assistantMessage)
@@ -1671,7 +1708,7 @@ export function initAiPanel(deps = {}) {
       selectionOnly: Boolean(options.selectionOnly),
       commandId: command?.id || null,
       applyMode,
-      selectionTarget: options.selectionTarget || null,
+      selectionTarget,
       renderTimer: null,
       renderPending: false,
       cancelTimer: null,

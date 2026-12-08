@@ -1970,6 +1970,147 @@ async function runE2E({ win, cli, paths }) {
         insertAtCursorFlow
       )
 
+      // 选中文字后直接在输入框提问（不点指令、「当前文档」开关关闭）：选区必须自动随消息发送
+      const manualSelectionFlow = await run(
+        'ai-manual-selection',
+        `await window.api.saveSettings({ aiIncludeContext: false });
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const editor = document.getElementById('editor');
+         editor.focus();
+         const needle = '苟且';
+         const start = editor.value.indexOf(needle);
+         editor.setSelectionRange(start, start + needle.length);
+         editor.dispatchEvent(new Event('select', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const meta = document.getElementById('ai-context-meta') ? document.getElementById('ai-context-meta').textContent : '';
+         const placeholder = document.getElementById('ai-composer').placeholder;
+         const composer = document.getElementById('ai-composer');
+         composer.focus();
+         composer.value = '这句话什么意思';
+         composer.dispatchEvent(new Event('input', { bubbles: true }));
+         document.getElementById('ai-send').click();
+         const startedAt = Date.now();
+         let reply = null;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 200));
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           const last = articles[articles.length - 1];
+           if (last && last.dataset.status !== 'streaming') {
+             reply = {
+               status: last.dataset.status,
+               actions: [...last.querySelectorAll('[data-apply-ai]')].map((button) => button.dataset.applyAi),
+             };
+             break;
+           }
+         }
+         const userArticles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="user"]')];
+         const lastUser = userArticles[userArticles.length - 1];
+         return {
+           start,
+           meta,
+           placeholder,
+           reply,
+           userTag: lastUser ? (lastUser.querySelector('.ai-msg-context') || {}).textContent || '' : '',
+           userTagKind: lastUser ? (lastUser.querySelector('.ai-msg-context') || {}).dataset ? lastUser.querySelector('.ai-msg-context').dataset.contextKind : '' : '',
+         }`
+      )
+      const manualSelectionRequest = await readMockLastRequest()
+      assert(
+        '选中后直接提问：上下文 chip 与输入框提示显示将附带选中内容',
+        manualSelectionFlow &&
+          manualSelectionFlow.start >= 0 &&
+          /已选 2 字/.test(manualSelectionFlow.meta || '') &&
+          /选中/.test(manualSelectionFlow.placeholder || ''),
+        manualSelectionFlow && { meta: manualSelectionFlow.meta, placeholder: manualSelectionFlow.placeholder }
+      )
+      assert(
+        '选中后直接提问（开关关闭）：请求只带选中内容，用户消息显示「已附选中内容」角标，回答带「替换选区」',
+        manualSelectionFlow &&
+          manualSelectionFlow.reply &&
+          manualSelectionFlow.reply.status === 'done' &&
+          manualSelectionFlow.reply.actions.includes('replace') &&
+          manualSelectionFlow.userTag === '已附选中内容' &&
+          manualSelectionFlow.userTagKind === 'selection' &&
+          manualSelectionRequest &&
+          manualSelectionRequest.hasContext === true &&
+          /^选中内容/.test(manualSelectionRequest.contextName || '') &&
+          manualSelectionRequest.contextChars === 2,
+        {
+          reply: manualSelectionFlow && manualSelectionFlow.reply,
+          userTag: manualSelectionFlow && manualSelectionFlow.userTag,
+          request: manualSelectionRequest && { hasContext: manualSelectionRequest.hasContext, contextName: manualSelectionRequest.contextName, contextChars: manualSelectionRequest.contextChars },
+        }
+      )
+
+      // 预览模式：textarea 隐藏，选区来自预览区的鼠标选择，选区类指令应可用并发送选区
+      const previewSelectionFlow = await run(
+        'ai-preview-selection',
+        `await window.__qm.setViewMode('preview');
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const pane = document.getElementById('preview-pane');
+         const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
+         let target = null;
+         while (walker.nextNode()) {
+           if (walker.currentNode.nodeValue && walker.currentNode.nodeValue.includes('生活不止眼前的苟且')) { target = walker.currentNode; break; }
+         }
+         if (!target) return { found: false };
+         const text = target.nodeValue;
+         const at = text.indexOf('苟且');
+         const range = document.createRange();
+         range.setStart(target, at);
+         range.setEnd(target, at + 2);
+         const selection = window.getSelection();
+         selection.removeAllRanges();
+         selection.addRange(range);
+         pane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const card = document.querySelector('#ai-command-list [data-ai-command="builtin:polish"]');
+         const cardDisabled = card ? card.disabled : null;
+         const meta = document.getElementById('ai-context-meta') ? document.getElementById('ai-context-meta').textContent : '';
+         // 欢迎区卡片在已有消息时是隐藏的，直接用右键菜单触发润色更贴近真实使用
+         const editor = document.getElementById('editor');
+         editor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const rows = [...document.querySelectorAll('#context-menu .ctx-item')];
+         const polishRow = rows.find((row) => (row.querySelector('.ctx-label') || {}).textContent === 'AI · 润色选中内容');
+         const polishDisabled = polishRow ? polishRow.disabled : null;
+         if (polishRow && !polishRow.disabled) polishRow.click();
+         const startedAt = Date.now();
+         let reply = null;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 200));
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           const last = articles[articles.length - 1];
+           if (last && last.dataset.status !== 'streaming') { reply = { status: last.dataset.status }; break; }
+         }
+         return { found: true, cardDisabled, meta, polishDisabled, reply };`
+      )
+      const previewSelectionRequest = await readMockLastRequest()
+      assert(
+        '预览模式下在预览区选中文字：选区类指令可用，发送时附带选中内容',
+        previewSelectionFlow &&
+          previewSelectionFlow.found === true &&
+          previewSelectionFlow.meta !== undefined && /已选 2 字/.test(previewSelectionFlow.meta || '') &&
+          previewSelectionFlow.polishDisabled === false &&
+          previewSelectionFlow.reply && previewSelectionFlow.reply.status === 'done' &&
+          previewSelectionRequest && previewSelectionRequest.isCommand === true && previewSelectionRequest.contextChars === 2,
+        {
+          flow: previewSelectionFlow && { found: previewSelectionFlow.found, meta: previewSelectionFlow.meta, polishDisabled: previewSelectionFlow.polishDisabled, reply: previewSelectionFlow.reply },
+          request: previewSelectionRequest && { isCommand: previewSelectionRequest.isCommand, contextChars: previewSelectionRequest.contextChars },
+        }
+      )
+      // 恢复分栏视图；预览区选区在预览重渲染后自然失效
+      await run(
+        'ai-preview-selection-cleanup',
+        `await window.__qm.setViewMode('split');
+         const editor = document.getElementById('editor');
+         editor.focus();
+         editor.setSelectionRange(0, 0);
+         window.getSelection().removeAllRanges();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         return true`
+      )
+
       // 编辑器右键菜单含 AI 指令项，可直接触发指令
       const editorContextMenu = await run(
         'ai-editor-context-menu',

@@ -672,21 +672,51 @@ function resetToWelcome() {
   updateDocUi()
 }
 
-/** 提供给 AI 面板的当前文档上下文（文件名 / 全文 / 选区 / 字数 / 选区位置） */
+/**
+ * 提供给 AI 面板的当前文档上下文（文件名 / 全文 / 选区 / 字数 / 选区位置）。
+ * 选区来源有两种：
+ * - 编辑器 textarea 的选区（编辑 / 分栏模式）：带 start/end，可供「替换选区」定位
+ * - 预览区的鼠标选区（预览模式，textarea 隐藏时）：只能取到文本，selectionFrom='preview'，
+ *   这种选区没有 textarea 偏移，回答后不提供「替换选区」，只有插入 / 追加
+ */
 function getAiDocumentContext() {
   const textarea = $('#editor')
+  const editorVisible = state.viewMode !== 'preview'
   const selectionStart = state.doc && textarea ? textarea.selectionStart : 0
   const selectionEnd = state.doc && textarea ? textarea.selectionEnd : 0
-  const selectionText = state.doc && textarea ? textarea.value.slice(selectionStart, selectionEnd) : ''
+  let selectionText = state.doc && textarea ? textarea.value.slice(selectionStart, selectionEnd) : ''
+  let selectionFrom = 'editor'
+  if (state.doc && !editorVisible) {
+    // 预览模式：textarea 的选区是历史值，以预览区实际选中的文本为准
+    const live = readPreviewSelection()
+    selectionText = live
+    selectionFrom = live ? 'preview' : 'none'
+  } else if (!selectionText) {
+    selectionFrom = 'none'
+  }
   return {
     fileName: state.doc?.fileName || '',
     path: state.doc?.path || null,
     content: state.doc?.content || '',
     selectionText,
-    selectionStart,
-    selectionEnd,
+    selectionFrom,
+    selectionStart: selectionFrom === 'editor' ? selectionStart : null,
+    selectionEnd: selectionFrom === 'editor' ? selectionEnd : null,
     wordCount: state.doc ? state.wordCount : 0,
   }
+}
+
+/** 预览区（#preview-pane）内当前被鼠标选中的纯文本；选区不在预览区内返回空串 */
+function readPreviewSelection() {
+  const pane = $('#preview-pane')
+  if (!pane || typeof window.getSelection !== 'function') return ''
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return ''
+  const range = selection.getRangeAt(0)
+  const container = range.commonAncestorContainer
+  const node = container.nodeType === Node.TEXT_NODE ? container.parentElement : container
+  if (!node || !pane.contains(node)) return ''
+  return String(selection.toString() || '').trim()
 }
 
 /**
@@ -2017,6 +2047,11 @@ function wireEvents() {
   const editorInput = $('#editor')
   for (const eventName of ['select', 'keyup', 'mouseup', 'focus']) {
     editorInput?.addEventListener(eventName, () => scheduleAiContextRefresh())
+  }
+  // 预览模式下用鼠标在预览区选中文字，也要刷新 AI 面板的选区状态（textarea 此时是隐藏的）
+  const previewPane = $('#preview-pane')
+  for (const eventName of ['mouseup', 'keyup']) {
+    previewPane?.addEventListener(eventName, () => scheduleAiContextRefresh())
   }
   // 编辑器右键：原生编辑命令 + AI 指令（textarea 默认菜单替换为自绘，与侧栏/应用菜单一致）
   editorInput?.addEventListener('contextmenu', openEditorContextMenu)

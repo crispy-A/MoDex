@@ -198,7 +198,10 @@ window.api = {
       requestId: string
       model: 'deepseek-flash' | 'deepseek-v4-pro'
       messages: Array<{ role: 'user' | 'assistant', content: string }>
-      context?: { fileName: string, content: string }   // 由主进程拼进 instructions，并按上下文窗口预算截断（见 §AI 生成参数）
+      context?: { fileName: string, content: string, kind?: 'selection' | 'document' }
+                                                // 由主进程拼进 instructions，并按上下文窗口预算截断（见 §AI 生成参数）。
+                                                // 渲染层决定附带什么：有选中文字 → 选区（kind=selection，fileName 形如「选中内容 · 示例.md」），
+                                                // 否则按「当前文档」开关决定是否带整篇；kind 仅渲染层使用，主进程只取 fileName/content
     }): Promise<{ ok: true } | { ok: false, error: AiError }>
     cancel(requestId: string): Promise<{ ok: true, cancelled: boolean }>
     setKey(key: string): Promise<{ ok: true, hasKey: true, maskedKey: string } | { ok: false, error: AiError }>
