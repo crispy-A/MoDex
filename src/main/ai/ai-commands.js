@@ -11,7 +11,7 @@
 const COMMAND_ID_PATTERN = /^[A-Za-z0-9_-]{1,40}$/
 const COMMAND_BUILTIN_PREFIX = 'builtin:'
 const COMMAND_SCOPES = Object.freeze(['selection', 'document', 'none'])
-const COMMAND_APPLIES = Object.freeze(['insert', 'replace', 'append', 'none'])
+const COMMAND_APPLIES = Object.freeze(['insert', 'replace', 'append', 'document', 'none'])
 const COMMAND_LABEL_MAX = 24
 const COMMAND_PROMPT_MAX = 2000
 const MAX_CUSTOM_COMMANDS = 40

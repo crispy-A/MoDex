@@ -297,6 +297,9 @@ export async function copyText(text) {
 /**
  * 创建 toast 管理器。
  * @param {HTMLElement} container 右下角容器
+ * @param {{ duration?: number }} [globalOptions]
+ *   show(message, type, { duration, action: { label, onClick } })：
+ *   action 渲染为右侧按钮（如「撤销」），点击后执行并关闭；有 action 时默认停留更久。
  */
 export function createToastSystem(container, { duration = 3000 } = {}) {
   function show(message, type = 'info', options = {}) {
@@ -311,6 +314,20 @@ export function createToastSystem(container, { duration = 3000 } = {}) {
       dataset: { toastType: type },
     })
     node.append(el('span', { className: 'toast-dot' }), el('span', { className: 'toast-text', text }))
+    const action = options.action
+    if (action && typeof action.onClick === 'function' && action.label) {
+      const button = el('button', { type: 'button', className: 'toast-action', text: String(action.label) })
+      button.addEventListener('click', (event) => {
+        event.stopPropagation()
+        try {
+          action.onClick()
+        } catch (error) {
+          console.error('[MoDex] toast action 执行失败', error)
+        }
+        dismiss()
+      })
+      node.append(button)
+    }
     container.append(node)
     // 下一帧再加动画类，保证过渡生效
     requestAnimationFrame(() => node.classList.add('toast-in'))
@@ -323,7 +340,7 @@ export function createToastSystem(container, { duration = 3000 } = {}) {
       node.classList.add('toast-out')
       setTimeout(() => node.remove(), 200)
     }
-    const timer = setTimeout(dismiss, options.duration ?? duration)
+    const timer = setTimeout(dismiss, options.duration ?? (action ? Math.max(duration, 6000) : duration))
     node.addEventListener('click', dismiss)
     return dismiss
   }

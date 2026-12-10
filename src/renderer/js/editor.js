@@ -528,6 +528,15 @@ export function initEditor(ctx = {}) {
     getSelection,
     replaceRange,
     appendToEnd,
+    /** 撤销上一次编辑（execCommand 路径写入的内容在原生撤销栈里） */
+    undo: () => {
+      textarea.focus({ preventScroll: true })
+      try {
+        return document.execCommand('undo')
+      } catch {
+        return false
+      }
+    },
     openFind,
     closeFind,
     isFindOpen: () => Boolean(findbar && !findbar.hidden),

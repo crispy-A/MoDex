@@ -22,10 +22,11 @@ import {
   serializeCommands,
   stripAnswerChatter,
   stripAnswerWrapper,
+  stripOuterFence,
 } from '../src/renderer/js/ai-commands.js'
 
-test('内置指令：id 唯一、字段合法、apply 为 replace/insert 时 prompt 含「只输出正文」约束', () => {
-  assert.ok(BUILTIN_COMMANDS.length >= 8)
+test('内置指令：id 唯一、字段合法、按去向附带对应输出约束', () => {
+  assert.ok(BUILTIN_COMMANDS.length >= 10)
   assert.equal(new Set(BUILTIN_IDS).size, BUILTIN_COMMANDS.length)
   for (const command of BUILTIN_COMMANDS) {
     assert.ok(command.id.startsWith('builtin:'), command.id)
@@ -36,7 +37,16 @@ test('内置指令：id 唯一、字段合法、apply 为 replace/insert 时 pro
     if (command.apply === 'replace' || command.apply === 'insert' || command.apply === 'append') {
       assert.ok(command.prompt.includes('只输出改写后的正文'), `${command.id} 应约束只输出正文`)
     }
+    if (command.apply === 'document') {
+      assert.ok(command.prompt.includes('完整文档'), `${command.id} 应约束输出完整文档`)
+      assert.equal(command.scope, 'document', `${command.id} 全文类指令应附带文档`)
+    }
   }
+  // 全文修正错别字 / 润色全文走 diff 预览
+  const fixTypo = BUILTIN_COMMANDS.find((command) => command.id === 'builtin:fix-typo')
+  const polishAll = BUILTIN_COMMANDS.find((command) => command.id === 'builtin:polish-all')
+  assert.equal(fixTypo.apply, 'document')
+  assert.equal(polishAll.apply, 'document')
 })
 
 test('sanitizeCommand：合法输入保留，非法字段回落或整条拒绝', () => {
@@ -141,6 +151,11 @@ test('buildCommandPrompt：apply 为 none 时原样；否则确保带「只输�
   // applyMode 覆盖
   assert.equal(buildCommandPrompt(plain, { applyMode: 'none' }), '续写这段。')
   assert.ok(buildCommandPrompt({ ...plain, apply: 'none' }, { applyMode: 'replace' }).includes('只输出改写后的正文'))
+  // apply=document：追加「完整文档」约束而不是「只输出正文」
+  const doc = { id: 'd', label: 'd', prompt: '润色全文。', apply: 'document' }
+  const docPrompt = buildCommandPrompt(doc)
+  assert.ok(docPrompt.includes('完整文档') && !docPrompt.includes('只输出改写后的正文'))
+  assert.equal(buildCommandPrompt(doc).split('完整文档').length - 1, 1)
   assert.equal(buildCommandPrompt(null), '')
 })
 
@@ -217,4 +232,16 @@ test('stripAnswerChatter：去掉明显的客套首行 / 尾句，保留正常�
   assert.equal(stripAnswerChatter('- 好的：项\n正文'), '- 好的：项\n正文')
   // 单行内容不动
   assert.equal(stripAnswerChatter('好的，如下：'), '好的，如下：')
+})
+
+test('stripOuterFence：只剥整体围栏，保留内容首尾空白（完整文档模式）', () => {
+  // 按 CommonMark 语义：结束围栏前的一个换行属于语法，不吃进内容；其余空白保留
+  assert.equal(stripOuterFence('```markdown\n\n# 标题\n\n正文\n\n\n```\n'), '\n# 标题\n\n正文\n\n')
+  assert.equal(stripOuterFence('# 标题\n正文\n'), '# 标题\n正文\n')
+  // 正文内部的围栏不碰
+  assert.equal(stripOuterFence('前文\n```js\ncode\n```\n后文'), '前文\n```js\ncode\n```\n后文')
+  // CRLF 归一后再剥围栏
+  assert.equal(stripOuterFence('```\r\na\r\n```\r\n'), 'a')
+  assert.equal(stripOuterFence(''), '')
+  assert.equal(stripOuterFence(null), '')
 })

@@ -12,20 +12,26 @@
  *   label   string  1–24 字符
  *   prompt  string  1–2000 字符
  *   scope   'selection' | 'document' | 'none'   发送时需要附带什么
- *   apply   'insert' | 'replace' | 'append' | 'none'   回答完成后的默认去向（仅 UI 默认，用户仍可改选）
+ *   apply   'insert' | 'replace' | 'append' | 'document' | 'none'
+ *           回答去向：insert 插入到光标；replace 替换选区；append 追加到文末；
+ *           document 回答是「完整的新全文」，走 diff 预览逐块应用；none 仅回答
+ *           （仅 UI 默认，用户仍可改选）
  *   builtin boolean（只读，由代码写入；导入/设置中的该字段被忽略）
  */
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,40}$/
 const BUILTIN_PREFIX = 'builtin:'
 const SCOPES = Object.freeze(['selection', 'document', 'none'])
-const APPLIES = Object.freeze(['insert', 'replace', 'append', 'none'])
+const APPLIES = Object.freeze(['insert', 'replace', 'append', 'document', 'none'])
 const LABEL_MAX = 24
 const PROMPT_MAX = 2000
 const MAX_CUSTOM_COMMANDS = 40
 
 /** 插入类指令通用尾注：要求模型只输出正文，便于直接写回文档 */
 const OUTPUT_ONLY_SUFFIX = '\n\n只输出改写后的正文，不要解释、不要加标题或代码围栏。'
+/** 全文类指令尾注：回答是完整新文档，供 diff 预览逐块应用；禁止省略 */
+const FULL_DOCUMENT_SUFFIX =
+  '\n\n输出修改后的完整文档：从第一行到最后一行，未修改的部分必须原样保留；不要解释、不要省略、不要用「……其余不变」代替任何内容、不要加代码围栏。'
 
 const BUILTIN_COMMANDS = Object.freeze([
   Object.freeze({
@@ -79,9 +85,21 @@ const BUILTIN_COMMANDS = Object.freeze([
   Object.freeze({
     id: 'builtin:fix-typo',
     label: '修正错别字',
-    prompt: '只修正下面文字中的错别字、标点与明显语病，不要改写句式，不要增删内容。' + OUTPUT_ONLY_SUFFIX,
+    prompt:
+      '逐行检查当前文档，只修正错别字、标点与明显语病；不要改写句式，不要增删内容，不要调整段落顺序。' +
+      FULL_DOCUMENT_SUFFIX,
     scope: 'document',
-    apply: 'none',
+    apply: 'document',
+    builtin: true,
+  }),
+  Object.freeze({
+    id: 'builtin:polish-all',
+    label: '润色全文',
+    prompt:
+      '润色当前文档：改善表达与节奏，修正错别字与标点，保持原意、结构、标题层级与 Markdown 格式不变；不要合并或拆分段落。' +
+      FULL_DOCUMENT_SUFFIX,
+    scope: 'document',
+    apply: 'document',
     builtin: true,
   }),
   Object.freeze({
@@ -179,14 +197,18 @@ function commandAvailability(command, { hasDocument = false, hasSelection = fals
 
 /**
  * 组装发送给模型的消息内容。
- * 选区 / 文档由调用方作为 context 附带；这里只负责把 prompt 和「只输出正文」约束拼好，
- * 让模型的回答能直接写回文档（apply != none 时）。
+ * 选区 / 文档由调用方作为 context 附带；这里只负责把 prompt 和输出约束拼好：
+ * - apply=document：追加「输出完整文档」约束（diff 预览需要完整新文）
+ * - 其它写回类（replace / insert / append）：追加「只输出正文」约束
+ * - apply=none：原样
+ * 已含对应尾注的 prompt 不重复追加。
  */
 function buildCommandPrompt(command, { applyMode } = {}) {
   const apply = APPLIES.includes(applyMode) ? applyMode : command?.apply || 'none'
   if (!command) return ''
   if (apply === 'none') return command.prompt
-  return command.prompt.endsWith(OUTPUT_ONLY_SUFFIX) ? command.prompt : `${command.prompt}${OUTPUT_ONLY_SUFFIX}`
+  const suffix = apply === 'document' ? FULL_DOCUMENT_SUFFIX : OUTPUT_ONLY_SUFFIX
+  return command.prompt.endsWith(suffix) ? command.prompt : `${command.prompt}${suffix}`
 }
 
 /**
@@ -259,6 +281,18 @@ function stripAnswerWrapper(text) {
   return value
 }
 
+/**
+ * 只剥掉「整体被 ``` 围栏包裹」的外壳，保留围栏内文本的首尾空白与换行。
+ * 用于完整文档模式：首尾空行属于文档内容，不能像选区模式那样 trim。
+ * 不带围栏时原样返回。
+ */
+function stripOuterFence(text) {
+  const value = String(text ?? '').replace(/\r\n?/g, '\n')
+  // 结束围栏前只吃掉一个换行（语法要求）；贪婪匹配到最后一个围栏，内容自带的围栏与尾随换行都保留
+  const fenced = value.match(/^```[a-zA-Z0-9_-]*[ \t]*\n([\s\S]*)\n```\s*$/)
+  return fenced ? fenced[1] : value
+}
+
 /** 去掉模型可能加的前言（"好的，以下是……："）与尾注（"希望对你有帮助"）的保守策略：仅在首行/末行明显是客套时 */
 function stripAnswerChatter(text) {
   let value = stripAnswerWrapper(text)
@@ -299,6 +333,7 @@ export {
   PROMPT_MAX as COMMAND_PROMPT_MAX,
   MAX_CUSTOM_COMMANDS,
   OUTPUT_ONLY_SUFFIX,
+  FULL_DOCUMENT_SUFFIX,
   BUILTIN_COMMANDS,
   BUILTIN_IDS,
   sanitizeCommand,
@@ -312,5 +347,6 @@ export {
   parseCommandsImport,
   mergeImported,
   stripAnswerWrapper,
+  stripOuterFence,
   stripAnswerChatter,
 }

@@ -356,6 +356,81 @@ applyAiResult(mode: 'insert'|'append'|'replace', text: string, target?: { start,
 
 `tests/ai-commands.test.mjs`（内置指令完整性、清洗、合并、可用性、导入导出、剥离）、`tests/ai-commands-contract.test.mjs`（两端常量与清洗行为一致）、`tests/state-store.test.mjs`（`aiCustomCommands` 默认 / 清洗 / 上限）。
 
+### 3.12 Diff 预览与可编辑应用（v1.3）
+
+#### 目标
+
+§3.11 的写回单位是一个连续选区，「全文修正错别字」「润色全文」这类多处、非连续的修改无法落地；用户点「替换选区」前也看不到会改掉什么。本节引入行级 diff 预览：回答与原文逐块对比，用户勾选、可编辑后一次写入。
+
+#### 模块
+
+```
+src/renderer/js/diff.js       行级 diff（纯函数）：diffLines(original, modified) → { hunks, stats } | null
+src/renderer/js/ai-apply.js   写回收口：applyAnswer（直接写回）/ openDiffReview（预览弹窗）/ applyHunks / looksTruncated
+```
+
+`ai-panel.js` 的回答操作行只负责分发；`app.js` 的 `applyAiResult` 新增 `mode: 'document'`（整篇替换，仍走 `editor.replaceRange` → 单次撤销步）。
+
+#### diff 契约
+
+```ts
+diffLines(original: string, modified: string, { maxLines?: number }) => {
+  hunks: Array<{
+    oldStart, oldEnd: number     // 原文行区间 [start, end)，只覆盖变更行，不含上下文
+    added, removed: number
+    newLines: number             // = added
+    newText: string              // 只含新增行；纯删除为 ''
+    lines: Array<{ type: 'context'|'remove'|'add', text, oldNo?, newNo? }>   // 含前后各 3 行上下文，仅显示用
+  }>,
+  stats: { added, removed, unchanged }
+} | null                          // 任一侧超过 maxLines（默认 5000）返回 null，调用方退化为整段替换
+```
+
+- **不变量**：对原文应用全部 hunk（`applyHunks`）必须得到修改后全文（`tests/diff.test.mjs` 的往返用例）。
+- 相邻变更之间只要有 1 行相同内容就拆成两个 hunk，便于逐处勾选。
+- 行按 `\n` 切分，`\r` 保留在行内（CRLF 文件不会整篇标成改动）；空串视为 1 个空行。
+- 算法：剥公共前后缀 → 中间段 LCS DP（≤ 1500 行）→ 超过则整段替换为一个 hunk。
+
+#### 指令新增去向 `apply: 'document'`
+
+- `COMMAND_APPLIES = ['insert','replace','append','document','none']`（主进程契约同步，契约测试覆盖）。
+- `document` 的 prompt 自动追加 `FULL_DOCUMENT_SUFFIX`（输出完整文档、禁止省略、禁止围栏）；`buildCommandPrompt` 按去向选择尾注。
+- 内置指令：`fix-typo`（修正错别字）改为 `document`；新增 `builtin:polish-all`（润色全文，`document`）。
+- 指令管理弹窗的「回答去向」多一项「预览更改后应用（回答为完整新文）」。
+
+#### 回答操作行
+
+```
+[复制] [替换选区] [插入到光标] [追加到文末] [预览更改…] [重新生成]
+```
+
+- **预览更改**：对所有可写回的回答显示；`applyMode=document` 时作为主按钮（高亮 + 省略号）。
+  - 原文来源：消息带选区快照 → 选区文本（`mode=replace`）；`applyMode=document` 或无选区快照 → 当前文档全文（`mode=document`，`target.path` 记录文档路径，切换文档后拒绝应用）。
+  - 全文模式只剥整体 ``` 围栏、**不 trim**（首尾空行属于文档内容）；选区模式仍用 `stripAnswerChatter` 剥围栏与客套。
+- **重新生成**：对 `done / incomplete / cancelled` 的回答显示。移除该回答及其后全部消息，用该回答当初的 `requestMessages` / `requestContext` 以 `appendUser=false` 重发；历史会话恢复的回答没有这些字段，点击时提示无法重新生成。
+
+#### 预览弹窗（`.ai-diff-modal`，`[data-ai-diff]`）
+
+- Unified 视图：每个 hunk 一个 `.ai-diff-hunk[data-diff-hunk]`，头部复选框 + 「第 N 处」+ `+a −b`；行按 `context / remove（红底删除线）/ add（绿底）` 显示。
+- 默认勾选：`newLines ≤ 40`；更大的 hunk 默认不勾选并在标题注明「较大，默认未勾选」。
+- **编辑此块**：该 hunk 的新文本放进 textarea，保存后 `newText` 被替换（不再 diff），标题出现「已编辑」。
+- 底部实时显示「已选 k / n 处（+a −b 行）」；未选时「应用」禁用。
+- **截断告警**：`looksTruncated(original, modified)`（新文 < 原文一半且含 `……` / 「其余不变」等）时顶部红色提示。
+- 应用：`applyHunks(original, 选中的 hunks)` → `applyAiResult(mode, finalText, target)`；成功后 toast「已应用 N 处修改」并带**「撤销」按钮**（toast action，6s），Ctrl+Z 同样一次回退。
+- 关闭：Esc / 遮罩 / 取消均不写回。
+
+#### Toast action
+
+`createToastSystem.show(message, type, { action: { label, onClick } })`：action 渲染为 `.toast-action` 按钮，点击执行并关闭；有 action 时默认停留 6s。`editor.undo()` 暴露给 ai-apply 作为撤销实现。
+
+#### e2e（`src/main/e2e.js` 9.6c / 9.6d，mock 新增「完整文档」剧本）
+
+全文类指令附带整篇文档 → 回答带预览 / 重新生成按钮 / 弹窗列出 3 处（默认全选）/ 取消一处后摘要更新 / 应用 2 处只写入 2 处 / Ctrl+Z 整体回退 / Esc 关闭不写回 / toast「撤销」按钮 / 重新生成复用同一上下文。
+
+#### 单测
+
+`tests/diff.test.mjs`（往返不变量、hunk 拆分、纯增删、上下文上限、超限、编辑后应用、截断检测）、`tests/ai-commands.test.mjs`（`document` 去向约束、`stripOuterFence`）。
+
 ## 4. 渲染层 UI 契约（renderer-dev 实现）
 
 ### 4.1 DOM 必须存在的 id / data 属性（e2e 依赖，不可改名）

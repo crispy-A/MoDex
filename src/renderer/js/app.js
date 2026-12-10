@@ -720,18 +720,28 @@ function readPreviewSelection() {
 }
 
 /**
- * 把 AI 回答写回文档（插入到光标 / 追加到文末 / 替换选区）。
+ * 把 AI 回答写回文档（插入到光标 / 追加到文末 / 替换选区 / 整篇替换）。
  * - 走 editor.replaceRange（execCommand insertText），保留原生撤销栈， Ctrl+Z 可回退
  * - 预览模式下编辑器不可见：先切回分栏，让用户看到写入位置
  * - replace 选区时若文档已被用户改动（start/end 之外的内容变化不影响，只校验选中文本仍一致），则拒绝并提示
- * @param {'insert'|'append'|'replace'} mode
+ * - document：用整篇新文替换全文（diff 预览应用后的结果）；target.path 与当前文档不同则拒绝
+ * @param {'insert'|'append'|'replace'|'document'} mode
  * @param {string} text 已剥离围栏/客套的正文
- * @param {{ start?: number, end?: number, text?: string }} [target] replace 时必传：发送时记录的选区
+ * @param {{ start?: number, end?: number, text?: string, path?: string }} [target] replace / document 时用于校验
  * @returns {{ ok: boolean, reason?: string }}
  */
 function applyAiResult(mode, text, target = null) {
   if (!state.doc) return { ok: false, reason: '请先打开或新建一个文档' }
   const content = String(text ?? '')
+  if (mode === 'document') {
+    // diff 预览时的文档与当前不同：拒绝把一篇文档的修改写进另一篇
+    if (target?.path && state.doc?.path && target.path !== state.doc.path) {
+      return { ok: false, reason: '已切换到其它文档，请回到原文档后再应用' }
+    }
+    if (state.viewMode === 'preview') setViewMode('split')
+    editor.replaceRange(0, editor.getContent().length, content)
+    return { ok: true }
+  }
   if (!content) return { ok: false, reason: '没有可写入的内容' }
   if (mode === 'replace') {
     const start = Number(target?.start)
@@ -2194,6 +2204,7 @@ async function boot() {
     getSettings: () => state.settings,
     getDocumentContext: getAiDocumentContext,
     applyAiResult,
+    undoEditor: () => editor?.undo?.(),
   })
   const initial = info?.initial || {}
   // 多根恢复：已保存的 openFolders 优先，其次命令行 initial.root

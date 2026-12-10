@@ -87,9 +87,14 @@ async function startMockAiServer() {
         hasContext: /<当前文档/.test(String(payload.instructions || '')),
         // 上下文块里的文件名：选区类指令带「选中内容」，文档类带真实文件名；长度用于断言只发了选区
         contextName: (String(payload.instructions || '').match(/<当前文档 name="([^"]*)"/) || [])[1] || null,
-        contextChars: (String(payload.instructions || '').match(/<当前文档[^>]*>\n([\s\S]*?)\n<\/当前文档>/) || [, ''])[1].length,
+        contextChars: (() => {
+          const text = String(payload.instructions || '')
+          const open = text.match(/<当前文档[^>]*>\n/)
+          const close = text.lastIndexOf('\n</当前文档>')
+          return open && close >= 0 ? text.slice(open.index + open[0].length, close).length : 0
+        })(),
         userText,
-        isCommand: /只输出改写后的正文/.test(userText),
+        isCommand: /只输出改写后的正文|完整文档/.test(userText),
         maxOutputTokens: payload.max_output_tokens,
         reasoningEffort: payload.reasoning && payload.reasoning.effort,
         stream: payload.stream,
@@ -147,6 +152,46 @@ async function startMockAiServer() {
           timers.push(setTimeout(tick, 150))
         }
         timers.push(setTimeout(tick, 150))
+        return
+      }
+
+      // 全文类指令（prompt 含「完整文档」）：从 <当前文档> 取原文，做 3 处确定性修改后返回完整新文，
+      // 供 diff 预览验收（3 个 hunk；其中 1 处默认勾选、可取消）
+      if (lastRequest.isCommand && /完整文档/.test(userText)) {
+        const instructions = String(payload.instructions || '')
+        // buildInstructions 的格式是 `<当前文档 …>\n${content}\n</当前文档>`：content 本身可能以 \n 结尾，
+        // 非贪婪匹配会把它当成结束符吃掉，所以先定位起始标签，再从末尾剥掉固定的结束标记
+        const openTag = instructions.match(/<当前文档[^>]*>\n/)
+        const closeIndex = instructions.lastIndexOf('\n</当前文档>')
+        const source = openTag && closeIndex >= 0 ? instructions.slice(openTag.index + openTag[0].length, closeIndex) : ''
+        lastRequest.docTail = JSON.stringify(source.slice(-40))
+        lastRequest.docLength = source.length
+        let modified = source
+          .replace('这是一份用于验收预览渲染的示例文档', '这是一份用于验收预览渲染的示例文档（已校对）')
+          .replace('生活不止眼前的苟且', '生活不止眼前的苟且（改）')
+          .replace('MoDex 是一个**轻量化**的 Markdown 桌面编辑器', 'MoDex 是一个**轻量**的 Markdown 桌面编辑器')
+        if (modified === source) modified = `${source}\n\n（mock 未能定位修改点）`
+        const chunks = []
+        for (let offset = 0; offset < modified.length; offset += 120) chunks.push(modified.slice(offset, offset + 120))
+        let index = 0
+        const tick = () => {
+          if (index < chunks.length) {
+            writeEvent('response.output_text.delta', { type: 'response.output_text.delta', delta: chunks[index] })
+            index += 1
+            timers.push(setTimeout(tick, 15))
+            return
+          }
+          writeEvent('response.completed', {
+            type: 'response.completed',
+            response: {
+              id: 'resp_mock',
+              status: 'completed',
+              usage: { input_tokens: 300, output_tokens: 280, total_tokens: 580 },
+            },
+          })
+          res.end()
+        }
+        tick()
         return
       }
 

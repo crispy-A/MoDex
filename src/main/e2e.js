@@ -2314,6 +2314,226 @@ async function runE2E({ win, cli, paths }) {
         commandCardsCleanup
       )
 
+      // 9.6c Diff 预览：全文类指令（修正错别字）→ 回答为完整新文 → 「预览更改」弹窗列出 3 处修改
+      //      → 取消其中 1 处 → 应用 → 文档只改了 2 处；Ctrl+Z 一次整体回退
+      const diffReviewFlow = await run(
+        'ai-diff-review',
+        `await window.__qm.setViewMode('split');
+         // 用右键菜单触发「修正错别字」（全文类指令，apply=document）
+         const editor = document.getElementById('editor');
+         editor.focus();
+         editor.setSelectionRange(0, 0);
+         editor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const rows = [...document.querySelectorAll('#context-menu .ctx-item')];
+         const fixRow = rows.find((row) => (row.querySelector('.ctx-label') || {}).textContent === 'AI · 修正错别字');
+         const fixDisabled = fixRow ? fixRow.disabled : null;
+         if (fixRow && !fixRow.disabled) fixRow.click();
+         const startedAt = Date.now();
+         let reply = null;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 200));
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           const last = articles[articles.length - 1];
+           if (last && last.dataset.status !== 'streaming') {
+             reply = {
+               status: last.dataset.status,
+               reviewBtn: Boolean(last.querySelector('[data-review-ai]')),
+               regenerateBtn: Boolean(last.querySelector('[data-regenerate-ai]')),
+               text: (last.querySelector('.ai-msg-body') || {}).textContent || '',
+             };
+             break;
+           }
+         }
+         const before = editor.value;
+         const lastArticle = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')].pop();
+         const reviewBtn = lastArticle ? lastArticle.querySelector('[data-review-ai]') : null;
+         if (reviewBtn) reviewBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const dialog = document.querySelector('[data-ai-diff]');
+         const hunks = dialog ? [...dialog.querySelectorAll('[data-diff-hunk]')] : [];
+         const checks = hunks.map((node) => Boolean(node.querySelector('input[type="checkbox"]')?.checked));
+         const hunkStats = hunks.map((node) => (node.querySelector('.ai-diff-hunk-stat') || {}).textContent || '');
+         const applyLabel = dialog ? (dialog.querySelector('.ai-btn-primary') || {}).textContent || '' : '';
+         // 取消第 3 处（索引 2）
+         const third = dialog ? dialog.querySelectorAll('input[type="checkbox"]')[2] : null;
+         if (third) { third.checked = false; third.dispatchEvent(new Event('change', { bubbles: true })); }
+         const applyBtn = dialog ? dialog.querySelector('.ai-modal-foot .ai-btn-primary') : null;
+         const applyDisabledAfter = applyBtn ? applyBtn.disabled : null;
+         const summary = dialog ? (dialog.querySelector('.ai-diff-summary') || {}).textContent || '' : '';
+         if (applyBtn && !applyBtn.disabled) applyBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const after = editor.value;
+         const dialogClosed = !document.querySelector('[data-ai-diff]');
+         return {
+           fixDisabled,
+           reply,
+           dialogOpened: Boolean(dialog),
+           hunkCount: hunks.length,
+           hunkStats,
+           checks,
+           applyLabel,
+           summary,
+           applyDisabledAfter,
+           dialogClosed,
+           change1: after.includes('示例文档（已校对）'),
+           change2: after.includes('苟且（改）'),
+           change3: after.includes('**轻量**的 Markdown'),
+           linesChanged: after.split('\\n').filter((line, index) => line !== before.split('\\n')[index]).length,
+           dirty: document.getElementById('app').dataset.dirty,
+         }`
+      )
+      const diffRequest = await readMockLastRequest()
+      assert(
+        '全文类指令（修正错别字）发送时附带整篇文档，回答带「预览更改」与「重新生成」按钮',
+        diffReviewFlow &&
+          diffReviewFlow.fixDisabled === false &&
+          diffReviewFlow.reply && diffReviewFlow.reply.status === 'done' &&
+          diffReviewFlow.reply.reviewBtn === true && diffReviewFlow.reply.regenerateBtn === true &&
+          /已校对/.test(diffReviewFlow.reply.text) && /轻量/.test(diffReviewFlow.reply.text) &&
+          diffRequest && diffRequest.isCommand === true && diffRequest.hasContext === true && diffRequest.contextName === '示例.md',
+        {
+          flow: diffReviewFlow && { fixDisabled: diffReviewFlow.fixDisabled, reply: diffReviewFlow.reply },
+          request: diffRequest && { isCommand: diffRequest.isCommand, contextName: diffRequest.contextName },
+        }
+      )
+      assert(
+        '「预览更改」弹窗按 hunk 列出 3 处修改（默认全选），取消一处后摘要更新',
+        diffReviewFlow &&
+          diffReviewFlow.dialogOpened === true &&
+          diffReviewFlow.hunkCount === 3 &&
+          diffReviewFlow.checks.every(Boolean) &&
+          /应用选中的 3 处/.test(diffReviewFlow.applyLabel || '') &&
+          /已选 2 \/ 3 处/.test(diffReviewFlow.summary || '') &&
+          diffReviewFlow.applyDisabledAfter === false,
+        diffReviewFlow && {
+          dialogOpened: diffReviewFlow.dialogOpened,
+          hunkCount: diffReviewFlow.hunkCount,
+          hunkStats: diffReviewFlow.hunkStats,
+          checks: diffReviewFlow.checks,
+          applyLabel: diffReviewFlow.applyLabel,
+          summary: diffReviewFlow.summary,
+        }
+      )
+      assert(
+        '应用选中的 2 处：文档只改了这两处（第 3 处未写入），弹窗关闭，文档标记未保存',
+        diffReviewFlow &&
+          diffReviewFlow.dialogClosed === true &&
+          diffReviewFlow.change1 === true && diffReviewFlow.change2 === true && diffReviewFlow.change3 === false &&
+          diffReviewFlow.dirty === 'true',
+        diffReviewFlow && {
+          dialogClosed: diffReviewFlow.dialogClosed,
+          change1: diffReviewFlow.change1,
+          change2: diffReviewFlow.change2,
+          change3: diffReviewFlow.change3,
+          dirty: diffReviewFlow.dirty,
+        }
+      )
+      // Ctrl+Z 一次整体回退（diff 应用是单次 replaceRange）
+      const diffUndo = await run(
+        'ai-diff-undo',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         document.execCommand('undo');
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         return {
+           restored: !editor.value.includes('示例文档（已校对）') && !editor.value.includes('苟且（改）') && editor.value.includes('这是一份用于验收预览渲染的示例文档'),
+           clean: document.getElementById('app').dataset.dirty === 'false',
+         }`
+      )
+      assert('Ctrl+Z 一次撤销整次 diff 应用，文档恢复原文', diffUndo && diffUndo.restored === true && diffUndo.clean === true, diffUndo)
+
+      // 应用后的 toast 带「撤销」按钮：点击即整体回退
+      const toastUndoFlow = await run(
+        'ai-diff-toast-undo',
+        `const editor = document.getElementById('editor');
+         document.getElementById('toasts').replaceChildren();
+         const lastArticle = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')].pop();
+         const reviewBtn = lastArticle ? lastArticle.querySelector('[data-review-ai]') : null;
+         if (reviewBtn) reviewBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const applyBtn = document.querySelector('[data-ai-diff] .ai-modal-foot .ai-btn-primary');
+         if (applyBtn && !applyBtn.disabled) applyBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const applied = editor.value.includes('示例文档（已校对）');
+         const undoBtn = document.querySelector('#toasts .toast-action');
+         const undoLabel = undoBtn ? undoBtn.textContent : '';
+         if (undoBtn) undoBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         return {
+           applied,
+           undoLabel,
+           restored: !editor.value.includes('示例文档（已校对）'),
+           toastGone: !document.querySelector('#toasts .toast-action'),
+           clean: document.getElementById('app').dataset.dirty === 'false',
+         }`
+      )
+      assert(
+        '应用更改后的 toast 带「撤销」按钮，点击即整体回退',
+        toastUndoFlow &&
+          toastUndoFlow.applied === true &&
+          toastUndoFlow.undoLabel === '撤销' &&
+          toastUndoFlow.restored === true &&
+          toastUndoFlow.toastGone === true &&
+          toastUndoFlow.clean === true,
+        toastUndoFlow
+      )
+
+      // 「预览更改」取消 / Esc 关闭：不写回
+      const diffCancelFlow = await run(
+        'ai-diff-cancel',
+        `const editor = document.getElementById('editor');
+         const before = editor.value;
+         const lastArticle = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')].pop();
+         const reviewBtn = lastArticle ? lastArticle.querySelector('[data-review-ai]') : null;
+         if (reviewBtn) reviewBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const dialog = document.querySelector('[data-ai-diff]');
+         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         return { opened: Boolean(dialog), closed: !document.querySelector('[data-ai-diff]'), unchanged: editor.value === before }`
+      )
+      assert('Esc 关闭预览弹窗不写回文档', diffCancelFlow && diffCancelFlow.opened === true && diffCancelFlow.closed === true && diffCancelFlow.unchanged === true, diffCancelFlow)
+
+      // 9.6d 重新生成：用同样的提问与上下文再请求一次，旧回答被替换
+      const regenerateFlow = await run(
+        'ai-regenerate',
+        `const articlesBefore = document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]').length;
+         const lastArticle = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')].pop();
+         const btn = lastArticle ? lastArticle.querySelector('[data-regenerate-ai]') : null;
+         if (btn) btn.click();
+         const startedAt = Date.now();
+         let status = null;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 200));
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           const last = articles[articles.length - 1];
+           if (last && last.dataset.status !== 'streaming') { status = last.dataset.status; break; }
+         }
+         const articlesAfter = document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]').length;
+         const lastAfter = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')].pop();
+         return {
+           btnFound: Boolean(btn),
+           status,
+           articlesBefore,
+           articlesAfter,
+           stillHasReview: Boolean(lastAfter && lastAfter.querySelector('[data-review-ai]')),
+           text: lastAfter ? ((lastAfter.querySelector('.ai-msg-body') || {}).textContent || '') : '',
+         }`
+      )
+      const regenerateRequest = await readMockLastRequest()
+      assert(
+        '「重新生成」用同一提问与上下文再请求一次，替换原回答',
+        regenerateFlow &&
+          regenerateFlow.btnFound === true &&
+          regenerateFlow.status === 'done' &&
+          regenerateFlow.articlesAfter === regenerateFlow.articlesBefore &&
+          regenerateFlow.stillHasReview === true &&
+          /已校对/.test(regenerateFlow.text) &&
+          regenerateRequest && regenerateRequest.isCommand === true && regenerateRequest.hasContext === true,
+        { flow: regenerateFlow, request: regenerateRequest && { isCommand: regenerateRequest.isCommand, hasContext: regenerateRequest.hasContext } }
+      )
+
       // 窄窗口：面板应从 dock 切换为 overlay，且无横向溢出
       const originalAiBounds = win.getContentBounds()
       win.setContentSize(900, 600)
