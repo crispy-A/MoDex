@@ -113,7 +113,7 @@ interface AiCommand {
   label: string                               // 1–24 字符
   prompt: string                              // 1–2000 字符
   scope: 'selection' | 'document' | 'none'    // 发送时附带选区 / 当前文档 / 不附带
-  apply: 'insert' | 'replace' | 'append' | 'document' | 'none'   // 回答默认去向；document = 回答为完整新文，走 diff 预览逐块应用（docs/AI-PANEL-SPEC.md §3.12）
+  apply: 'insert' | 'replace' | 'append' | 'document' | 'none'   // none = 仅回答；其余 = 明确要求改文档，进入编辑区审阅态（docs/AI-PANEL-SPEC.md §3.12）；具体去向由 scope 决定，apply 的不同取值目前仅影响 prompt 约束
 }
 
 window.api = {

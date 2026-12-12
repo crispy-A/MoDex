@@ -949,6 +949,212 @@ body.is-resizing {
   background: var(--selection);
 }
 
+/* ---------- AI 审阅态：编辑区原位显示 diff ---------- */
+#editor-pane {
+  position: relative;
+}
+
+/* 审阅中：textarea 保持在布局里（display 不变，避免 Chromium 在 display:none 时清空撤销栈），
+   由审阅层绝对定位盖在上面；textarea 不可交互 */
+#editor-pane[data-reviewing="true"] #editor {
+  visibility: hidden;
+}
+
+#editor[data-locked="true"] {
+  pointer-events: none;
+}
+
+.ai-review {
+  position: absolute;
+  inset: 0;
+  padding: 18px 22px 0;
+  overflow: auto;
+  font-family: var(--mono-font);
+  font-size: var(--editor-font-size, 15px);
+  line-height: 1.7;
+  tab-size: 2;
+  background: var(--panel);
+  animation: qm-fade-in 120ms var(--ease);
+}
+
+.ai-review-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--text);
+  font-family: var(--ui-font);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ai-review-icon {
+  display: inline-flex;
+  color: var(--accent);
+}
+
+.ai-review-icon .icon-svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ai-review-scope {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--muted);
+  font-family: var(--mono-font);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 15px;
+}
+
+.ai-review-warning {
+  margin: 0 0 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-family: var(--ui-font);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ai-review-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 0;
+  color: var(--muted);
+  font-family: var(--ui-font);
+  font-size: 12px;
+}
+
+.ai-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-review-hunk {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-soft);
+}
+
+.ai-review-hunk.is-checked {
+  border-color: var(--border-strong);
+  background: var(--panel);
+}
+
+.ai-review-hunk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 4px;
+  cursor: pointer;
+  font-family: var(--ui-font);
+}
+
+.ai-review-hunk-head input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.ai-review-hunk-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ai-review-hunk-stat {
+  margin-left: auto;
+  color: var(--muted);
+  font-family: var(--mono-font);
+  font-size: 10.5px;
+}
+
+.ai-review-lines {
+  margin: 0;
+  padding: 2px 0 6px;
+  overflow-x: auto;
+  font-family: var(--mono-font);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.ai-review-line {
+  display: flex;
+  min-width: max-content;
+  padding-right: 10px;
+  white-space: pre;
+}
+
+.ai-review-no {
+  flex: 0 0 38px;
+  padding-right: 8px;
+  color: var(--faint);
+  text-align: right;
+  user-select: none;
+}
+
+.ai-review-sign {
+  flex: 0 0 14px;
+  color: var(--faint);
+  user-select: none;
+}
+
+.ai-review-text {
+  color: var(--text);
+}
+
+.ai-review-line.is-context .ai-review-text {
+  color: var(--muted);
+}
+
+.ai-review-line.is-remove {
+  background: var(--danger-soft);
+}
+
+.ai-review-line.is-remove .ai-review-sign,
+.ai-review-line.is-remove .ai-review-text {
+  color: var(--danger);
+  text-decoration: line-through;
+  text-decoration-color: rgba(178, 60, 51, 0.45);
+}
+
+.ai-review-line.is-add {
+  background: var(--accent-soft);
+}
+
+.ai-review-line.is-add .ai-review-sign {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* 悬浮操作条：贴在审阅层底部，滚动时跟随 */
+.ai-review-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px -22px 0;
+  padding: 10px 22px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  box-shadow: 0 -4px 14px rgba(20, 20, 18, 0.06);
+}
+
+.ai-review-hint {
+  margin-right: auto;
+  color: var(--faint);
+  font-family: var(--ui-font);
+  font-size: 10.5px;
+}
+
 #preview-pane {
   min-width: 0;
   min-height: 0;
@@ -4852,197 +5058,6 @@ body.is-resizing {
 
 .ai-btn-danger:hover:not(:disabled) {
   background: var(--danger-soft);
-}
-
-/* ---------- Diff 预览弹窗（应用更改） ---------- */
-.ai-diff-modal {
-  width: 620px;
-}
-
-.ai-diff-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.ai-diff-warning {
-  margin: 0;
-  padding: 7px 10px;
-  border: 1px solid var(--danger);
-  border-radius: 6px;
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.ai-diff-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: calc(100vh - 260px);
-  overflow: auto;
-}
-
-.ai-diff-hunk {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel-soft);
-}
-
-.ai-diff-hunk.is-checked {
-  border-color: var(--border-strong);
-  background: var(--panel);
-}
-
-.ai-diff-hunk.is-edited .ai-diff-hunk-title::after {
-  content: ' · 已编辑';
-  color: var(--accent);
-  font-weight: 500;
-}
-
-.ai-diff-hunk-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px 5px;
-  cursor: pointer;
-}
-
-.ai-diff-hunk-head input[type="checkbox"] {
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.ai-diff-hunk-title {
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.ai-diff-hunk-stat {
-  margin-left: auto;
-  color: var(--muted);
-  font-family: var(--mono-font);
-  font-size: 10.5px;
-}
-
-.ai-diff-lines {
-  margin: 0;
-  padding: 4px 0 6px;
-  overflow-x: auto;
-  font-family: var(--mono-font);
-  font-size: 11.5px;
-  line-height: 1.6;
-  tab-size: 4;
-}
-
-.ai-diff-line {
-  display: flex;
-  min-width: max-content;
-  padding-right: 10px;
-  white-space: pre;
-}
-
-.ai-diff-no {
-  flex: 0 0 38px;
-  padding-right: 8px;
-  color: var(--faint);
-  text-align: right;
-  user-select: none;
-}
-
-.ai-diff-sign {
-  flex: 0 0 14px;
-  color: var(--faint);
-  user-select: none;
-}
-
-.ai-diff-text {
-  color: var(--text);
-}
-
-.ai-diff-line.is-context .ai-diff-text {
-  color: var(--muted);
-}
-
-.ai-diff-line.is-remove {
-  background: var(--danger-soft);
-}
-
-.ai-diff-line.is-remove .ai-diff-sign,
-.ai-diff-line.is-remove .ai-diff-text {
-  color: var(--danger);
-  text-decoration: line-through;
-  text-decoration-color: rgba(178, 60, 51, 0.5);
-}
-
-.ai-diff-line.is-add {
-  background: var(--accent-soft);
-}
-
-.ai-diff-line.is-add .ai-diff-sign,
-.ai-diff-line.is-add .ai-diff-text {
-  color: var(--text);
-}
-
-.ai-diff-line.is-add .ai-diff-sign {
-  color: var(--accent);
-  font-weight: 700;
-}
-
-.ai-diff-edit {
-  margin: 0 10px 8px;
-  height: 24px;
-  font-size: 11px;
-}
-
-.ai-diff-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0 10px 8px;
-}
-
-.ai-diff-editor textarea {
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--text);
-  font-family: var(--mono-font);
-  font-size: 11.5px;
-  line-height: 1.5;
-  resize: vertical;
-}
-
-.ai-diff-editor textarea:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.ai-diff-editor-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.ai-diff-editor-actions .ai-btn {
-  height: 24px;
-  font-size: 11px;
-}
-
-.ai-diff-summary {
-  color: var(--muted);
-  font-size: 11px;
-}
-
-@media (max-width: 720px) {
-  .ai-diff-modal {
-    width: calc(100vw - 32px);
-  }
 }
 
 /* ---------- 回答写回：主操作按钮（插入 / 替换 / 追加） ---------- */

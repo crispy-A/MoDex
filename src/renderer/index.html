@@ -158,6 +158,8 @@
               wrap="soft"
               aria-label="Markdown 编辑器"
             ></textarea>
+            <!-- AI 审阅层：用户明确要求改文档时，在编辑区原位显示 diff（保留 / 撤销 / 重新生成） -->
+            <div id="ai-review-layer" class="ai-review" hidden></div>
           </section>
           <div id="pane-resizer" role="separator" aria-orientation="vertical" title="拖拽调整分栏比例"></div>
           <section id="preview-pane">

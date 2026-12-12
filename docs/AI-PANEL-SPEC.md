@@ -356,215 +356,62 @@ applyAiResult(mode: 'insert'|'append'|'replace', text: string, target?: { start,
 
 `tests/ai-commands.test.mjs`（内置指令完整性、清洗、合并、可用性、导入导出、剥离）、`tests/ai-commands-contract.test.mjs`（两端常量与清洗行为一致）、`tests/state-store.test.mjs`（`aiCustomCommands` 默认 / 清洗 / 上限）。
 
-### 3.12 Diff 预览与可编辑应用（v1.3）
+### 3.12 编辑区审阅态：AI 修改原位 diff（v1.3）
 
 #### 目标
 
-§3.11 的写回单位是一个连续选区，「全文修正错别字」「润色全文」这类多处、非连续的修改无法落地；用户点「替换选区」前也看不到会改掉什么。本节引入行级 diff 预览：回答与原文逐块对比，用户勾选、可编辑后一次写入。
+用户**明确要求 AI 改文档**（润色 / 续写 / 扩写 / 缩写 / 翻译 / 修正 / 润色全文 / 整理等）时，不再经过「回答 → 点按钮写回」，
+而是直接在**编辑区原位**展示 diff，由用户选择**保留 / 撤销 / 重新生成**。回答操作行只保留「复制」；
+§3.11 的「替换选区 / 插入到光标 / 追加到文末 / 预览更改 / 重新生成」按钮已移除。
 
-#### 模块
+#### Agent 接口（`src/renderer/js/ai-agent.js`）
 
-```
-src/renderer/js/diff.js       行级 diff（纯函数）：diffLines(original, modified) → { hunks, stats } | null
-src/renderer/js/ai-apply.js   写回收口：applyAnswer（直接写回）/ openDiffReview（预览弹窗）/ applyHunks / looksTruncated
-```
-
-`ai-panel.js` 的回答操作行只负责分发；`app.js` 的 `applyAiResult` 新增 `mode: 'document'`（整篇替换，仍走 `editor.replaceRange` → 单次撤销步）。
-
-#### diff 契约
-
-```ts
-diffLines(original: string, modified: string, { maxLines?: number }) => {
-  hunks: Array<{
-    oldStart, oldEnd: number     // 原文行区间 [start, end)，只覆盖变更行，不含上下文
-    added, removed: number
-    newLines: number             // = added
-    newText: string              // 只含新增行；纯删除为 ''
-    lines: Array<{ type: 'context'|'remove'|'add', text, oldNo?, newNo? }>   // 含前后各 3 行上下文，仅显示用
-  }>,
-  stats: { added, removed, unchanged }
-} | null                          // 任一侧超过 maxLines（默认 5000）返回 null，调用方退化为整段替换
+```js
+const agent = createAiAgent({ request, applyEdits, undo, toast, getSelection, getDocument })
+await agent.edit({ instruction, scope: 'selection' | 'document', redoOf? })
+agent.keep() / agent.discard() / agent.redo() / agent.isActive()
 ```
 
-- **不变量**：对原文应用全部 hunk（`applyHunks`）必须得到修改后全文（`tests/diff.test.mjs` 的往返用例）。
-- 相邻变更之间只要有 1 行相同内容就拆成两个 hunk，便于逐处勾选。
-- 行按 `\n` 切分，`\r` 保留在行内（CRLF 文件不会整篇标成改动）；空串视为 1 个空行。
-- 算法：剥公共前后缀 → 中间段 LCS DP（≤ 1500 行）→ 超过则整段替换为一个 hunk。
+- **本期实现是「约定式 Agent」**：单轮请求 → 模型输出完整新文（选区类为选区的新文本）→ `diffLines` 推导 hunk → 审阅态。
+- **预留「真 Agent（工具调用）」**：将来把 `request` 换成带 `tools` 的多轮回路、把「新文 → hunk」换成「function_call 参数 → hunk」，
+  `edit / keep / discard / redo` 与审阅层 UI 不需要改动。
+- `request` 由 `ai-panel.js` 的 `requestEditText` 提供：复用同一条流式链路（回答仍出现在面板里），
+  在 `finishRequest` 时通过 `request.settle` 回调交付完整文本。
 
-#### 指令新增去向 `apply: 'document'`
+#### 进入审阅态的判定
 
-- `COMMAND_APPLIES = ['insert','replace','append','document','none']`（主进程契约同步，契约测试覆盖）。
-- `document` 的 prompt 自动追加 `FULL_DOCUMENT_SUFFIX`（输出完整文档、禁止省略、禁止围栏）；`buildCommandPrompt` 按去向选择尾注。
-- 内置指令：`fix-typo`（修正错别字）改为 `document`；新增 `builtin:polish-all`（润色全文，`document`）。
-- 指令管理弹窗的「回答去向」多一项「预览更改后应用（回答为完整新文）」。
+- 指令 `apply ≠ 'none'` → 进审阅态（写回类指令）；`apply = 'none'`（总结 / 大纲）→ 普通对话。
+- **普通提问不进审阅态**：即使输入框带引用 chip，用户打字提问（如「这段什么意思」）也只是问答，回答只有「复制」。
+- 审阅进行中再次触发指令 → 提示「请先处理当前修改」。
 
-#### 回答操作行
+#### 审阅层（`#ai-review-layer.ai-review`，位于 `#editor-pane` 内）
 
-```
-[复制] [替换选区] [插入到光标] [追加到文末] [预览更改…] [重新生成]
-```
+- 进入时 `#editor-pane[data-reviewing="true"]`：textarea 设 `data-locked` 并 **`visibility: hidden`**（不是 `display:none`——
+  Chromium 在 `display:none` 期间可能清空撤销栈），审阅层 `position:absolute; inset:0` 盖在上面。
+- 头部：「正在生成修改…」→「AI 建议修改 N 处」+ 作用域标签（`选中内容` / `全文`）；模型省略内容时显示红色告警。
+- 每个 hunk：`.ai-review-hunk[data-review-hunk]`，复选框（**默认全部勾选**）+「第 N 处」+ `+a −b`；行按 `context / remove（红底删除线）/ add（绿底）` 显示。
+- 悬浮操作条 `.ai-review-bar`（`position: sticky; bottom: 0`）：`重新生成` / `撤销` / `保留全部 N 处`（取消部分后为「保留选中的 k 处」，无选中时禁用）；提示「Esc 撤销」。
+- 任何勾选变化都会**重渲染整个审阅层**（外部脚本/测试需重新查询节点）。
 
-- **预览更改**：对所有可写回的回答显示；`applyMode=document` 时作为主按钮（高亮 + 省略号）。
-  - 原文来源：消息带选区快照 → 选区文本（`mode=replace`）；`applyMode=document` 或无选区快照 → 当前文档全文（`mode=document`，`target.path` 记录文档路径，切换文档后拒绝应用）。
-  - 全文模式只剥整体 ``` 围栏、**不 trim**（首尾空行属于文档内容）；选区模式仍用 `stripAnswerChatter` 剥围栏与客套。
-- **重新生成**：对 `done / incomplete / cancelled` 的回答显示。移除该回答及其后全部消息，用该回答当初的 `requestMessages` / `requestContext` 以 `appendUser=false` 重发；历史会话恢复的回答没有这些字段，点击时提示无法重新生成。
+#### 三个动作
 
-#### 预览弹窗（`.ai-diff-modal`，`[data-ai-diff]`）
+| 动作 | 行为 |
+| --- | --- |
+| **保留** | `applyHunks(original, 选中的 hunks)` → **先退出审阅态**（textarea 恢复可见，保证 `execCommand` 可聚焦、写入撤销栈）→ `applyAiResult(mode, text, target)`；成功 toast「已应用 N 处」带「撤销」；失败则**恢复审阅态**让用户调整后再试 |
+| **撤销** | 丢弃修改、退出审阅态，文档不变 |
+| **重新生成** | 用同一指令 + 同一原文再请求一次；审阅层先回到「生成中」再显示新的 hunk |
 
-- Unified 视图：每个 hunk 一个 `.ai-diff-hunk[data-diff-hunk]`，头部复选框 + 「第 N 处」+ `+a −b`；行按 `context / remove（红底删除线）/ add（绿底）` 显示。
-- 默认勾选：`newLines ≤ 40`；更大的 hunk 默认不勾选并在标题注明「较大，默认未勾选」。
-- **编辑此块**：该 hunk 的新文本放进 textarea，保存后 `newText` 被替换（不再 diff），标题出现「已编辑」。
-- 底部实时显示「已选 k / n 处（+a −b 行）」；未选时「应用」禁用。
-- **截断告警**：`looksTruncated(original, modified)`（新文 < 原文一半且含 `……` / 「其余不变」等）时顶部红色提示。
-- 应用：`applyHunks(original, 选中的 hunks)` → `applyAiResult(mode, finalText, target)`；成功后 toast「已应用 N 处修改」并带**「撤销」按钮**（toast action，6s），Ctrl+Z 同样一次回退。
-- 关闭：Esc / 遮罩 / 取消均不写回。
+- `Esc` = 撤销；切换 / 新建 / 关闭文档时自动撤销（`app.js` 在 `applyDocument` / `resetToWelcome` 调 `aiPanel.discardReview()`）。
+- 全文模式只剥整体 ``` 围栏、不 trim；选区模式用 `stripAnswerChatter` 剥围栏与客套。
+- 任一侧超过 5000 行：不进审阅态，直接整体替换并提示。
 
-#### Toast action
+#### e2e（`src/main/e2e.js`，mock「完整文档」剧本为**翻转式**替换）
 
-`createToastSystem.show(message, type, { action: { label, onClick } })`：action 渲染为 `.toast-action` 按钮，点击执行并关闭；有 action 时默认停留 6s。`editor.undo()` 暴露给 ai-apply 作为撤销实现。
-
-#### e2e（`src/main/e2e.js` 9.6c / 9.6d，mock 新增「完整文档」剧本）
-
-全文类指令附带整篇文档 → 回答带预览 / 重新生成按钮 / 弹窗列出 3 处（默认全选）/ 取消一处后摘要更新 / 应用 2 处只写入 2 处 / Ctrl+Z 整体回退 / Esc 关闭不写回 / toast「撤销」按钮 / 重新生成复用同一上下文。
+选区润色：进入审阅态（textarea `visibility:hidden` + 锁定，面板回答只剩「复制」）/ diff 行与三按钮 / 保留写回 + Ctrl+Z / 撤销 / Esc。
+全文修正错别字：附带整篇 / 3 处默认全选 / 取消一处后按钮与写回数量 / Ctrl+Z 整体回退 / 重新生成回到生成中再就绪 / 切换文档自动撤销。
+普通提问（含 chip、预览区选中）：不进审阅态，回答只有「复制」。
 
 #### 单测
 
-`tests/diff.test.mjs`（往返不变量、hunk 拆分、纯增删、上下文上限、超限、编辑后应用、截断检测）、`tests/ai-commands.test.mjs`（`document` 去向约束、`stripOuterFence`）。
-
-## 4. 渲染层 UI 契约（renderer-dev 实现）
-
-### 4.1 DOM 必须存在的 id / data 属性（e2e 依赖，不可改名）
-
-```
-#ai-toggle                 工具栏右侧 AI 图标按钮；data-ai-toggle（不能是 data-action）
-#ai-panel                  <aside>：data-mode="open|rail"；隐藏用 hidden 属性
-#ai-resizer                面板左缘 6px 拖拽条（rail 模式下隐藏）
-#ai-header                 面板 header（40px）
-#ai-title                  文本：AI 写作助手
-#ai-model-button           模型 pill（当前模型 label）
-#ai-model-menu              模型弹出层（ul，hidden）；li[data-model-id="deepseek-flash|deepseek-v4-pro"]，当前项 data-checked="true"
-#ai-new-chat               新对话
-#ai-history                历史按钮
-#ai-history-popover        历史弹出层（hidden）；li[data-session-id]，含删除按钮 [data-session-delete]
-#ai-settings-open          设置齿轮
-#ai-collapse               收起为 rail
-#ai-expand                  rail 模式下展开按钮（位于 rail 内）
-#ai-rail                   rail 模式的 40px 容器（data-mode="rail" 时可见）
-#ai-context-toggle         上下文开关按钮；data-checked="true|false"
-#ai-context-label          上下文 chip 文本（如「当前文档 · 示例.md」/「未打开文档」）
-#ai-messages               消息滚动容器
-#ai-welcome                欢迎空态（无消息时显示）
-  [data-quick-prompt="summary|outline|polish"]  3 个快捷提问按钮
-#ai-session-list-mini       欢迎态「最近对话」列表（可选，无历史时隐藏）
-#ai-composer               textarea
-#ai-send                   发送按钮
-#ai-stop                   停止按钮（生成中显示，否则 hidden）
-#ai-hint                   输入提示（Enter 发送 · Shift+Enter 换行 / 生成中 · 可随时停止）
-#ai-settings                设置弹窗容器（hidden）
-  #ai-key-input             password 输入
-  #ai-key-save              保存并验证
-  #ai-key-clear             清除密钥（无 Key 时 hidden）
-  #ai-model-select          <select>（deepseek-flash / deepseek-v4-pro）
-  #ai-context-window        <select>：auto/32k/64k/128k/256k/512k/1m（上下文窗口，默认 128k）
-  #ai-max-output            <select>：4096/8192/16384/32768/65536/131072/393216（最大输出 token）
-  #ai-reasoning-effort      <select>：none/low/high/max（思考等级，默认 high）
-  #ai-test-connection      测试连接
-  #ai-connection-status    状态行文本（未测试/测试中/成功 xx ms/失败原因）
-  #ai-settings-close       关闭
-  #ai-settings-status      （可选）保存反馈
-
-消息节点：article.ai-msg[data-role="user|assistant"][data-status="streaming|done|error|cancelled"]
-  内部：.ai-msg-body（Markdown 渲染容器，assistant 用 renderMarkdown；user 用纯文本）
-        .ai-msg-usage（11px，完成/失败后显示：tokens、耗时或错误）
-        [data-reasoning]（可选 details/summary，思考内容）
-        button[data-copy]（复制整条回答）
-        pre code 旁的复制按钮由渲染层注入
-```
-
-### 4.2 行为
-
-- 打开/收起：`#ai-toggle` 在 closed ↔ open 间切换；open 时为 `#app` 增加 `data-ai-panel="open"`（CSS 布局用；`#ai-panel[hidden]` 控制可见）。rail 模式点击 `#ai-expand` → open。
-- 布局：≥1180px 面板作为 `#main` 右侧同排（`#app` 右列 6px + width）；<1180px 面板 `position:absolute; top:40px; right:0; bottom:24px;` 覆盖预览区，宽 `min(400px, 100vw - 260px)`，此时隐藏 `#ai-resizer`，`#app` 设 `data-ai-overlay="true"`；无遮罩。
-- 拖拽：`makeDragResizer` 复用（反向：拖动改变 `aiPanelWidth`），clamp 320–560，结束时 `api.saveSettings({ aiPanelWidth })`（防抖 300ms 即可）。
-- 快捷键：`Ctrl+Shift+A` 切换 open/closed（在现有 `onGlobalKeydown` 加分支；不覆盖已有快捷键）。
-- `Esc`（面板内）：优先关闭模型菜单/历史弹层 → 生成中则取消 → 否则收起面板（open → closed）。escape 不得影响编辑器原有行为。
-- 模型菜单：显示两个模型 + 「AI 设置…」项；选择后更新 `api.saveSettings({ aiModel })` 与 session.model。
-- 设置弹窗：打开时 `#ai-key-input` 置空、placeholder 显示 maskedKey；保存并验证 → `api.ai.setKey` → `api.ai.testConnection()` → 成功 toast「AI 已就绪」并关闭；失败保留弹窗显示 `#ai-connection-status`。清除密钥需二次确认（复用 `api.confirmDelete` 或自定义确认）。
-- 上下文：`#ai-context-toggle` 读写 `settings.aiIncludeContext`；无打开文档时禁用并显示「未打开文档」；当前文档名与字数从渲染层文档状态取。有选中文字时 `#ai-context-meta` 显示「已选 N 字 · 发送时优先附带选中内容」（选区附带不需要打开开关）。
-- 快捷提问：点击后自动组装消息并发送（summary/outline 强制附带当前文档；polish 用选区，无选区禁用）。发送时若 `aiIncludeContext` 为真或快捷提问强制，则把 `{fileName, content}` 合并到 `ai:send` 的 messages 最后一条前？**契约**：文档上下文由渲染层放在 `messages` 之外的新字段 `context`：
-
-```ts
-ai:send({ requestId, model, messages, context?: { fileName, content } })
-```
-
-主进程把 context 转为 instructions 里的 `<当前文档>` 块，并按上下文窗口预算截断（见 §3.10；v1 曾固定 20k 字符）。（`ai:send` 校验允许 `context` 可选。）
-- 裁剪提示：`started` 事件携带 `meta`；当文档或历史被上下文预算裁剪时，面板 toast 提示「上下文预算：当前文档裁剪至 N 字；省略 M 条较早消息」，避免用户误以为全文已发送。
-- 发送流程：无 Key → toast + 打开设置，不发送；发送后清空输入、禁用发送、显示 stop；收到 `started` 后创建 assistant 占位消息；`text_delta` 追加渲染（节流 30–60ms）、`reasoning_delta` 追加折叠区；`completed` 写 usage 行、恢复输入；`failed` 显示错误卡片（带重试按钮，重试用相同 messages）；`cancelled` 标记「已停止」。
-- 会话：首次发送自动创建会话（title 取首条用户消息前 24 字）；每轮结束（completed/failed/cancelled）调用 `api.ai.saveSession(session)`；新对话先取消生成再清空；历史弹层恢复会话（把 messages 渲染出来）；删除会话调 `api.ai.deleteSession` 并刷新。
-- 渲染安全：assistant 内容走 `renderMarkdown`（已禁原始 HTML）；user 内容用 `textContent`，绝不 innerHTML。
-- 错误文案取自主进程 `error.message`；401/402 的卡片提供「打开 AI 设置」按钮。
-- 主题：完全跟随 `data-theme`；AI 消息正文使用独立 `.ai-markdown` 样式（不复用 `.markdown-body`，避免受预览样式影响），基础排版与 Codex 预览近似（13px/1.7，标题/列表/引用/代码块）。
-- 无障碍：按钮带 aria-label；面板 `role="complementary"`、消息区 `aria-live="polite"`；焦点进入面板时 `#ai-composer` 自动聚焦。
-
-### 4.3 不新增的 UI
-
-- 不改工具栏其它按钮/布局；不新增 data-action；不改现有菜单分组顺序（视图菜单新增一项「AI 写作助手」放在「预览样式」后、全屏前）。
-- 不改 `#app` 现有 grid 子元素顺序与 id；AI 面板与 resizer 作为 `#main` 后的新网格项追加。
-
-## 5. 测试契约
-
-### 5.1 Mock 服务（scripts/smoke.mjs 启动，`http://127.0.0.1:<port>`）
-
-启动参数：`--ai-base-url=http://127.0.0.1:<port>`（开发模式与打包模式都传）。
-
-接口：
-
-- `GET /models`：200 JSON `{ object:'list', data:[{id:'deepseek-flash'},{id:'deepseek-v4-pro'}] }`；无/错 Key → 401。
-- `POST /responses`：需 `Authorization: Bearer <任意非空>`，否则 401 JSON `{error:{message:'Invalid API key',type:'authentication_error'}}`。
-  - 读取 JSON body；取最后一条 user message 内容判断剧本：
-    - 含 `触发限流` → HTTP 429 JSON `{error:{message:'Rate limit reached'}}`
-    - 含 `触发错误` → HTTP 500 JSON `{error:{message:'Internal error'}}`
-    - 含 `慢速` → SSE，每 200ms 一个 delta，共 100 个（足够点停止）
-    - 默认 → SSE：`response.created` → 8–12 个 `response.output_text.delta`（文本含「Mock AI 回答」与代码块示例；若 body.instructions 含 `<当前文档`，文本末尾加「已参考当前文档」；并把请求 model 回显一行）→ `response.completed`（usage 输入/输出 + total）
-  - 响应头 `content-type: text/event-stream; charset=utf-8`，`cache-control: no-cache`；每个事件按 `event: <type>\ndata: <json>\n\n` 写出并 flush（`res.write` + 20ms 间隔）。
-- 记录请求数/最近请求体，供 e2e 断言（e2e 在 main 进程无法直接读 smoke 父进程；若需要断言，mock 把最近请求体放在 `GET /__last-request` 返回 JSON；e2e 通过 `http` 请求读取）。
-
-### 5.2 e2e 新增断言（`src/main/e2e.js`，编号续 21 截图后）
-
-1. e2e 启动带 mock base URL + 初始 settings 隔离；`window.api.ai.bootstrap()` 返回 provider=deepseek、2 个模型、默认 deepseek-flash、hasKey=false。
-2. 点击 `#ai-toggle` → `#ai-panel` 可见、`data-mode="open"`；再点 → 隐藏。
-3. `#ai-settings-open` 打开设置；输入 `test-key-123` → `#ai-key-save`；等待 hasKey/maskedKey（`••••••••` 或 `…123`）；`#ai-connection-status` 显示成功。
-4. 输入「你好」发送 → assistant 流式出现，最终包含「Mock AI 回答」；`#ai-hint` 恢复；消息带 usage 行。
-5. 打开上下文开关，发送「总结当前文档」→ mock 返回文本含「已参考当前文档」；关闭上下文。
-6. 模型切换 deepseek-v4-pro → 发送「测试模型」→ 回复含模型名回显（mock 回显 model）。
-7. 发送「慢速」→ 出现 `#ai-stop` → 点击 → 消息标记已停止/cancelled，按钮恢复。
-8. 发送「触发限流」→ 错误卡片文案含「请求过于频繁」，重试按钮存在。
-9. 历史：新对话后打开 `#ai-history` → 列表含刚才会话；点击恢复 → 消息可见。
-10. 设置持久化：`api.saveSettings({})` 返回 aiModel/aiPanelMode/aiPanelWidth/aiIncludeContext。
-11. 900×600：面板打开时 `#app[data-ai-overlay="true"]`、无横向溢出；恢复窗口。
-12. 截图：`22-ai-panel-light`（浅色面板 + 消息）、`23-ai-panel-dark`（深色流式/完成态）、`24-ai-settings`（设置弹窗）。
-13. 原有 124 项断言保持全绿；无未捕获 JS 错误。
-
-### 5.3 单测（Lead，`tests/`）
-
-- `ai-sse.test.mjs`：分片/多行 data/注释/CRLF/坏 JSON/连续事件/EOF flush。
-- `ai-context-budget.test.mjs`：token 估算、窗口/输出限额换算、effort 回落、消息裁剪、planInput 预算。
-- `ai-responses.test.mjs`：buildRequest（instructions 上下文块、上下文预算截断、max_output_tokens、reasoning.effort、消息裁剪）、normalizeEvent（6 类事件+未知）、normalizeError（9 种场景）。
-- `ai-store.test.mjs`：保存/读取/删除、排序、上限淘汰、非法 id 拒绝、原子写。
-- `ai-credentials.test.mjs`：注入 stub crypto，set/get/clear/mask/损坏文件处理。
-- `state-store.test.mjs`：新增 7 个字段（v1 的 4 个 + v1.1 的 3 个）清洗与默认值。
-
-## 6. 工作拆分
-
-| 负责人 | 范围 |
-| --- | --- |
-| Lead | `src/main/ai/**`、`src/main/main.js`（CLI/IPC/关闭清理）、`src/main/state-store.js`、`src/preload/preload.js`、`src/main/e2e.js`、`scripts/smoke.mjs`、`tests/**`、`README/docs` |
-| renderer-dev | `src/renderer/index.html`、`styles.css`、`js/ai-panel.js`（新）、`js/app.js`（仅新增 AI 面板初始化/快捷键/菜单项/上下文访问）、`js/icons.js`（AI 图标） |
-| QA | 独立复验、`docs/QA-REPORT.md` §17、打包 exe 验收 |
-
-## 7. 完成标准
-
-- 上述 e2e 断言 + 单测全绿；`npm run smoke` 两阶段通过；打包 exe smoke 通过。
-- 无 Key、401、429、取消、长回答、900×600、深浅主题手工检查通过。
-- 默认关闭 AI 面板时，应用与当前版本视觉/行为一致（原 124 项断言无回归）。
-- API Key 不出现在渲染层 / 日志 / 仓库；`git status` 无泄露文件。
+`tests/diff.test.mjs`（往返不变量、hunk 拆分、纯增删、上下文上限、超限、编辑后应用、截断检测）保持不变；
+`ai-apply.js` 现仅保留纯函数 `applyHunks` / `looksTruncated`。

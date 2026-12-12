@@ -166,9 +166,19 @@ async function startMockAiServer() {
         const source = openTag && closeIndex >= 0 ? instructions.slice(openTag.index + openTag[0].length, closeIndex) : ''
         lastRequest.docTail = JSON.stringify(source.slice(-40))
         lastRequest.docLength = source.length
-        let modified = source
-          .replace('这是一份用于验收预览渲染的示例文档', '这是一份用于验收预览渲染的示例文档（已校对）')
-          .replace('生活不止眼前的苟且', '生活不止眼前的苟且（改）')
+        // 翻转式替换：无论原文处于哪个状态，每次都产生 3 处确定性修改（不依赖前序用例）
+        // 翻转式替换：判断原文处于「原始 / 已改」哪个状态，整体切到另一个状态，保证每次都有 3 处修改
+        const alreadyEdited = source.includes('示例文档（已校对）')
+        let modified = alreadyEdited
+          ? source
+              .replace('这是一份用于验收预览渲染的示例文档（已校对）', '这是一份用于验收预览渲染的示例文档')
+              .replace('生活不止眼前的苟且（改）', '生活不止眼前的苟且')
+              .replace('MoDex 是一个**轻量**的 Markdown 桌面编辑器', 'MoDex 是一个**轻量化**的 Markdown 桌面编辑器')
+          : source
+              .replace('这是一份用于验收预览渲染的示例文档', '这是一份用于验收预览渲染的示例文档（已校对）')
+              .replace('生活不止眼前的苟且', '生活不止眼前的苟且（改）')
+              .replace('MoDex 是一个**轻量化**的 Markdown 桌面编辑器', 'MoDex 是一个**轻量**的 Markdown 桌面编辑器')
+        lastRequest.editedState = alreadyEdited ? 'reverting' : 'applying'
           .replace('MoDex 是一个**轻量化**的 Markdown 桌面编辑器', 'MoDex 是一个**轻量**的 Markdown 桌面编辑器')
         if (modified === source) modified = `${source}\n\n（mock 未能定位修改点）`
         const chunks = []

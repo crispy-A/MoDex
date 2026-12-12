@@ -643,6 +643,8 @@ function applyDocument({
   autoSaveWarned = false
   // 切换文档时取消上一份文档挂起的空闲保存计时，避免对错文档触发
   scheduleAutoSave.cancel()
+  // 审阅态是针对「发送时那篇文档」的，切换文档即失效
+  aiPanel?.discardReview?.()
   editor?.setContent(text)
   preview?.setBaseDir(path ? api.dirname(path) : null)
   renderPreview()
@@ -662,6 +664,7 @@ function resetToWelcome() {
   lastReportedDirty = null
   autoSaveWarned = false
   scheduleAutoSave.cancel()
+  aiPanel?.discardReview?.()
   reportDirty(false)
   editor?.setContent('')
   preview?.setBaseDir(null)
@@ -2205,6 +2208,10 @@ async function boot() {
     getDocumentContext: getAiDocumentContext,
     applyAiResult,
     undoEditor: () => editor?.undo?.(),
+    // 审阅态需要编辑区可见：预览模式先切回分栏
+    onRequestEditView: () => {
+      if (state.viewMode === 'preview') setViewMode('split')
+    },
   })
   const initial = info?.initial || {}
   // 多根恢复：已保存的 openFolders 优先，其次命令行 initial.root

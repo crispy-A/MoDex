@@ -14,7 +14,7 @@ import { $, el, clamp, copyText, makeDragResizer, streamRenderInterval } from '.
 import { icons } from './icons.js'
 import { renderMarkdown } from './markdown.js'
 import { buildSessionSnapshot } from './session-snapshot.js'
-import { createAiApply } from './ai-apply.js'
+import { createAiAgent } from './ai-agent.js'
 import {
   BUILTIN_COMMANDS,
   COMMAND_APPLIES,
@@ -158,11 +158,18 @@ export function initAiPanel(deps = {}) {
   const aiApi = deps.api?.ai || null
   const toast = deps.toast || {}
   // 写回 / diff 预览统一走 ai-apply 模块；applyAiResult 由 app.js 提供校验与撤销栈
-  const aiApply = createAiApply({
-    applyAiResult: deps.applyAiResult,
-    toast,
-    getDocumentContent: () => String(docContext().content || ''),
+  // 写回统一走「审阅态」：用户明确要求改文档 → 编辑区原位 diff → 保留 / 撤销 / 重新生成。
+  // 本期是约定式 Agent（单轮请求 + diff 推导）；将来换成工具调用多轮回路时只改 request 实现。
+  const aiAgent = createAiAgent({
+    request: (input) => requestEditText(input),
+    applyEdits: (payload) => (typeof deps.applyAiResult === 'function' ? deps.applyAiResult(payload.mode, payload.text, payload.target) : { ok: false, reason: '当前版本不支持写回文档' }),
     undo: deps.undoEditor,
+    toast,
+    getSelection: () => {
+      const doc = docContext()
+      return { start: doc.selectionStart ?? 0, end: doc.selectionEnd ?? 0, text: String(doc.selectionText || '') }
+    },
+    getDocument: () => ({ content: String(docContext().content || ''), path: docContext().path || null }),
   })
 
   const appEl = $('#app')
@@ -578,10 +585,10 @@ export function initAiPanel(deps = {}) {
     none: '通用',
   })
   const COMMAND_APPLY_LABEL = Object.freeze({
-    insert: '插入',
-    replace: '替换',
-    append: '追加',
-    document: '预览更改',
+    insert: '改写',
+    replace: '改写',
+    append: '改写',
+    document: '改写',
     none: '仅回答',
   })
 
@@ -636,19 +643,15 @@ export function initAiPanel(deps = {}) {
     }
   }
 
+  /** 是否为「明确要求改文档」的指令：回答会进入编辑区审阅态，由用户保留 / 撤销 / 重新生成 */
+  function isEditCommand(command) {
+    return Boolean(command) && command.apply !== 'none'
+  }
+
   function scopeTitle(command) {
     const scope =
-      command.scope === 'selection' ? '附带选中内容' : command.scope === 'document' ? '附带当前文档' : '不附带文档'
-    const apply = COMMAND_APPLY_LABEL[command.apply] || '仅回答'
-    const target =
-      command.apply === 'replace'
-        ? '（可替换选区）'
-        : command.apply === 'insert'
-          ? '（可插入到光标）'
-          : command.apply === 'document'
-            ? '（逐处预览后应用）'
-            : ''
-    return `${scope} · 回答${apply}${target}`
+      command.scope === 'selection' ? '改写选中内容' : command.scope === 'document' ? '改写当前文档' : '不附带文档'
+    return isEditCommand(command) ? `${scope} · 在编辑区预览修改` : `${scope} · 仅回答`
   }
 
   function cardSubtitle(command, selectionText) {
@@ -656,8 +659,7 @@ export function initAiPanel(deps = {}) {
       return selectionText ? `已选 ${selectionText.length} 字` : '先在编辑器中选中文字'
     }
     const scope = COMMAND_SCOPE_HINT[command.scope] || '通用'
-    const apply = COMMAND_APPLY_LABEL[command.apply] || '仅回答'
-    return `${scope} · 回答${apply}`
+    return `${scope} · ${isEditCommand(command) ? '预览修改' : '仅回答'}`
   }
 
   function updateQuickPrompts() {
@@ -666,10 +668,9 @@ export function initAiPanel(deps = {}) {
   }
 
   /**
-   * 执行指令：组装消息并发送。
-   * - scope=selection → context 只带选区（selectionOnly），记录选区位置供「替换选区」
-   * - scope=document → 强制附带当前文档
-   * - 用户消息 = 指令 prompt（apply≠none 时已含「只输出正文」约束）
+   * 执行指令。
+   * - 写回类（apply ≠ none）→ 走 Agent：编辑区原位 diff 审阅态（保留 / 撤销 / 重新生成）
+   * - 仅回答（apply = none，如总结 / 大纲）→ 普通对话，不改文档
    */
   async function runCommand(commandId) {
     const command = findCommand(commands, commandId)
@@ -683,31 +684,31 @@ export function initAiPanel(deps = {}) {
       if (!hasKey && aiAvailable) openSettings()
       return false
     }
-    if (activeRequest) {
-      showToast('正在生成上一条回答，请先停止', 'info')
+    if (activeRequest || aiAgent.isActive()) {
+      showToast('请先处理当前修改（保留 / 撤销），或等待生成结束', 'info')
       return false
     }
     if (mode !== 'open') setMode('open', { focus: false })
-    const doc = docContext()
     const userText = buildCommandPrompt(command)
-    // 选区类指令：先把选区放进引用 chip 再发送，用户在输入框上方能看到本次附带了什么
-    let selectionTarget = null
-    if (command.scope === 'selection') {
-      if (typeof doc.selectionText !== 'string' || !doc.selectionText.trim()) {
-        showToast('请先在文档中选中文字', 'info')
-        return false
-      }
-      selectionTarget = doc.selectionFrom === 'editor' ? selectionTargetFromDoc(doc) : null
-      setSelectionChip(doc.selectionText, { label: selectionLabel(doc), target: selectionTarget })
+    if (!isEditCommand(command)) {
+      const doc = docContext()
+      await sendMessage(userText, {
+        commandId: command.id,
+        applyMode: 'none',
+        forceContext: command.scope === 'document',
+        selectionOnly: command.scope === 'selection',
+      })
+      return true
     }
-    await sendMessage(userText, {
-      commandId: command.id,
-      applyMode: command.apply,
-      forceContext: command.scope === 'document',
-      selectionOnly: command.scope === 'selection',
-      selectionTarget,
+    // 写回类：进入审阅态。预览模式先切回分栏，让用户看到编辑区里的 diff
+    if (docContext().selectionFrom === 'preview' || currentSettings().aiPanelMode === 'open') {
+      deps.onRequestEditView?.()
+    }
+    const result = await aiAgent.edit({
+      instruction: userText,
+      scope: command.scope === 'document' ? 'document' : 'selection',
     })
-    return true
+    return Boolean(result?.ok)
   }
 
   /** 把当前选区记录为可校验的替换目标（发送时快照；回答回来时 app.js 会比对原文与文档） */
@@ -1584,14 +1585,9 @@ export function initAiPanel(deps = {}) {
   }
 
   /**
-   * 回答操作行：复制 / 替换选区 / 插入到光标 / 追加到文末。
-   * 点击统一由 #ai-messages 的事件委托处理（见 bindEvents），此处只挂 data-* 标记。
-   * - 复制：有正文即显示
-   * - 替换选区：仅当本次回答对应一个选区快照（selectionTarget）且去向不是插入/追加
-   *   （会话恢复后快照不落盘，因此历史回答没有此按钮）
-   * - 插入到光标：任何回答都可插入（通用）
-   * - 追加到文末：去向为追加或仅回答时显示
-   * 去向对应的按钮加 ai-msg-action-primary 强调。
+   * 回答操作行：只保留「复制」。
+   * 写回文档统一由审阅态接管（用户明确要求改文档 → 编辑区原位 diff → 保留 / 撤销 / 重新生成，
+   * 见 ai-agent.js），面板里不再提供「替换选区 / 插入 / 追加 / 预览更改 / 重新生成」按钮。
    */
   function buildMessageActions(message) {
     const actions = el('div', { className: 'ai-msg-actions' })
@@ -1599,62 +1595,6 @@ export function initAiPanel(deps = {}) {
     const copy = el('button', { type: 'button', className: 'ai-msg-action', dataset: { copy: '' } })
     copy.innerHTML = `${icons.copy}<span>复制</span>`
     actions.append(copy)
-    if (message.status === 'error') return actions
-    const canWrite = typeof deps.applyAiResult === 'function'
-    const applyMode = COMMAND_APPLIES.includes(message.applyMode) ? message.applyMode : 'none'
-    const primary = (mode) => `ai-msg-action${applyMode === mode ? ' ai-msg-action-primary' : ''}`
-    if (message.selectionTarget && (applyMode === 'replace' || applyMode === 'none')) {
-      const replace = el('button', {
-        type: 'button',
-        className: primary('replace'),
-        dataset: { applyAi: 'replace' },
-        title: canWrite ? '用回答替换发送时选中的原文（可撤销）' : '当前版本不支持写回文档',
-      })
-      replace.innerHTML = `${icons.rename}<span>替换选区</span>`
-      replace.disabled = !canWrite
-      actions.append(replace)
-    }
-    const insert = el('button', {
-      type: 'button',
-      className: primary('insert'),
-      dataset: { applyAi: 'insert' },
-      title: canWrite ? '在编辑器光标处插入回答正文（可撤销）' : '当前版本不支持写回文档',
-    })
-    insert.innerHTML = `${icons.arrowDown}<span>插入到光标</span>`
-    insert.disabled = !canWrite
-    actions.append(insert)
-    if (applyMode === 'append' || applyMode === 'none') {
-      const append = el('button', {
-        type: 'button',
-        className: primary('append'),
-        dataset: { applyAi: 'append' },
-        title: canWrite ? '把回答正文追加到文档末尾（可撤销）' : '当前版本不支持写回文档',
-      })
-      append.innerHTML = `${icons.plus}<span>追加到文末</span>`
-      append.disabled = !canWrite
-      actions.append(append)
-    }
-    // 预览更改：对所有可写回的回答开放（diff 逐块勾选 / 编辑后应用）
-    const review = el('button', {
-      type: 'button',
-      className: applyMode === 'document' ? 'ai-msg-action ai-msg-action-primary' : 'ai-msg-action',
-      dataset: { reviewAi: '' },
-      title: canWrite ? '查看将修改哪些行，逐处勾选后再写入' : '当前版本不支持写回文档',
-    })
-    review.innerHTML = `${icons.list}<span>${applyMode === 'document' ? '预览更改…' : '预览更改'}</span>`
-    review.disabled = !canWrite
-    actions.append(review)
-    // 重新生成：对已结束的回答用同一上下文再问一次
-    if (['done', 'incomplete', 'cancelled'].includes(message.status)) {
-      const regenerate = el('button', {
-        type: 'button',
-        className: 'ai-msg-action',
-        dataset: { regenerateAi: '' },
-        title: '用同样的提问与引用再生成一次',
-      })
-      regenerate.innerHTML = `${icons.refresh}<span>重新生成</span>`
-      actions.append(regenerate)
-    }
     return actions
   }
 
@@ -1907,6 +1847,8 @@ export function initAiPanel(deps = {}) {
       // 重新生成用：本次请求的输入（不落盘）
       requestMessages: messages,
       requestContext: context || null,
+      // 审阅态接管：面板里的回答不显示写回 / 重新生成按钮
+      managedByReview: Boolean(options._settle),
     }
     currentSession.messages.push(assistantMessage)
     currentSession.updatedAt = Date.now()
@@ -1930,6 +1872,10 @@ export function initAiPanel(deps = {}) {
       commandId: command?.id || null,
       applyMode,
       selectionTarget,
+      // Agent 路径：请求结束时回调（见 finishRequest）；普通对话为 null
+      settle: options._settle ? options._settle.settle : null,
+      // 审阅态接管写回的回答：面板里不显示写回按钮
+      managedByReview: Boolean(options._settle),
       renderTimer: null,
       renderPending: false,
       cancelTimer: null,
@@ -2046,8 +1992,54 @@ export function initAiPanel(deps = {}) {
 
   function finishRequest() {
     if (activeRequest?.cancelTimer) clearTimeout(activeRequest.cancelTimer)
+    const finished = activeRequest
     activeRequest = null
     setGenerating(false)
+    // Agent 路径：等待这次请求的完整文本（成功 / 失败 / 取消都算终态）
+    if (finished && typeof finished.settle === 'function') {
+      const message = finished.message
+      const settle = finished.settle
+      finished.settle = null
+      try {
+        settle({
+          ok: message.status === 'done' || message.status === 'incomplete',
+          text: message.content || '',
+          status: message.status,
+          error: message.error ? { message: message.error.message, code: message.error.code } : undefined,
+        })
+      } catch (error) {
+        console.warn('[MoDex] AI 编辑回调失败', error)
+      }
+    }
+  }
+
+  /**
+   * Agent 路径的请求：发一条消息并等待完整回答（不经会话 UI 的操作按钮）。
+   * 回答仍会出现在面板里（用户能看到 AI 说了什么），但写回由审阅态接管。
+   * @returns {Promise<{ ok: boolean, text: string, error?: { message: string } }>}
+   */
+  function requestEditText({ instruction, scope, text, path, redoOf }) {
+    const doc = docContext()
+    // 上下文标签：全文用真实文件名；选区注明「选中内容 · 文件名」，与普通对话的约定一致
+    const fileName =
+      scope === 'document'
+        ? doc.fileName || '当前文档'
+        : doc.fileName
+          ? `选中内容 · ${doc.fileName}`
+          : '选中内容'
+    return new Promise((resolve) => {
+      const pending = { settle: resolve }
+      const selection = deps.getSelection?.() || { start: 0, end: 0 }
+      void sendMessage(instruction, {
+        context: { fileName, content: text, kind: scope },
+        selectionOnly: scope === 'selection',
+        forceContext: scope === 'document',
+        selectionTarget: scope === 'selection' ? { start: selection.start, end: selection.end, text, path } : { path },
+        applyMode: 'none',
+        // 挂到 request 上的回调：finishRequest 时触发
+        _settle: pending,
+      })
+    })
   }
 
   function handleAiEvent(payload) {
@@ -2119,45 +2111,9 @@ export function initAiPanel(deps = {}) {
     }, 2500)
   }
 
-  /**
-   * 重新生成：用该回答当初的 messages（含提问与引用）再请求一次。
-   * 实现为「移除这条回答 → 以 appendUser=false 重发」；若它后面还有消息，则移除其后全部
-   * （重新生成意味着后续对话基于新回答）。会话未恢复 requestMessages 时（历史会话）提示无法重新生成。
-   */
-  async function regenerateMessage(article) {
-    const messageId = article?.dataset.messageId
-    if (!currentSession || activeRequest) return
-    const index = currentSession.messages.findIndex((item) => item.id === messageId)
-    if (index < 0) return
-    const target = currentSession.messages[index]
-    if (target.role !== 'assistant') return
-    if (!Array.isArray(target.requestMessages) || !target.requestMessages.length) {
-      showToast('这条回答来自历史会话，无法重新生成', 'info')
-      return
-    }
-    const messages = target.requestMessages
-    const context = target.requestContext || undefined
-    const applyMode = target.applyMode
-    const selectionTarget = target.selectionTarget
-    const commandId = target.commandId
-    // 移除这条回答及其后的全部消息（DOM 与内存）
-    const removed = currentSession.messages.splice(index)
-    for (const item of removed) {
-      const node = messagesEl?.querySelector(`[data-message-id="${item.id}"]`)
-      if (node) node.remove()
-    }
-    await sendMessage('', {
-      appendUser: false,
-      messages,
-      context,
-      applyMode,
-      selectionTarget,
-      commandId,
-    })
-  }
-
+  /** 错误卡片「重试」：移除失败的回答，用同一提问与上下文重发 */
   function retryLast() {
-    if (!lastFailedRequest || activeRequest) return
+    if (!lastFailedRequest || activeRequest || aiAgent.isActive()) return
     if (!currentSession) return
     const lastMessage = currentSession.messages[currentSession.messages.length - 1]
     if (lastMessage && lastMessage.role === 'assistant' && lastMessage.status === 'error') {
@@ -2175,43 +2131,6 @@ export function initAiPanel(deps = {}) {
       applyMode: request.applyMode,
       selectionTarget: request.selectionTarget,
       context: request.context || undefined,
-    })
-  }
-
-  /**
-   * 回答写回文档：找到消息，交给 ai-apply 模块（直接写回或 diff 预览）。
-   * replace 用消息上的选区快照；insert/append 由 app.js 取当前光标 / 文末。
-   */
-  function applyAnswerToDocument(article, mode) {
-    const messageId = article?.dataset.messageId
-    const message = currentSession?.messages.find((item) => item.id === messageId)
-    return aiApply.applyAnswer(message, mode)
-  }
-
-  /**
-   * 「预览更改」：对回答与原文做行级 diff，弹窗逐块勾选 / 编辑后应用。
-   * 原文来源：消息带选区快照 → 选区文本；applyMode=document → 当前文档全文；否则当前选区（无则整篇）。
-   */
-  function reviewAnswerChanges(article) {
-    const messageId = article?.dataset.messageId
-    const message = currentSession?.messages.find((item) => item.id === messageId)
-    if (!message) return
-    if (typeof deps.applyAiResult !== 'function') {
-      showToast('当前版本不支持写回文档', 'error')
-      return
-    }
-    const doc = docContext()
-    const fullDocument = message.applyMode === 'document' || !message.selectionTarget
-    const original = fullDocument ? String(doc.content || '') : String(message.selectionTarget.text || '')
-    const target = fullDocument
-      ? { path: doc.path || null }
-      : { ...message.selectionTarget, path: message.selectionTarget.path ?? doc.path ?? null }
-    void aiApply.openDiffReview({
-      original,
-      modified: message.content,
-      mode: fullDocument ? 'document' : 'replace',
-      target,
-      title: fullDocument ? `应用更改 · ${doc.fileName || '文档'}` : '应用更改 · 选中内容',
     })
   }
 
@@ -2554,23 +2473,6 @@ export function initAiPanel(deps = {}) {
         if (message) void safeCopy(message.content)
         return
       }
-      const applyButton = source.closest('[data-apply-ai]')
-      if (applyButton) {
-        if (applyButton.disabled) return
-        applyAnswerToDocument(applyButton.closest('.ai-msg'), applyButton.dataset.applyAi)
-        return
-      }
-      const reviewButton = source.closest('[data-review-ai]')
-      if (reviewButton) {
-        if (reviewButton.disabled) return
-        reviewAnswerChanges(reviewButton.closest('.ai-msg'))
-        return
-      }
-      const regenerateButton = source.closest('[data-regenerate-ai]')
-      if (regenerateButton) {
-        void regenerateMessage(regenerateButton.closest('.ai-msg'))
-        return
-      }
       const retryButton = source.closest('[data-retry]')
       if (retryButton) {
         retryLast()
@@ -2754,6 +2656,10 @@ export function initAiPanel(deps = {}) {
     runCommand: (commandId) => runCommand(commandId),
     /** 把当前选中文本作为引用加入输入框（浮动按钮 / 右键菜单入口） */
     addSelectionToComposer: () => addSelectionToComposer(),
+    /** 是否有进行中的审阅态（编辑区正在显示 AI 修改） */
+    isReviewing: () => aiAgent.isActive(),
+    /** 撤销并退出审阅态（切换 / 新建 / 关闭文档时调用） */
+    discardReview: () => aiAgent.discard({ silent: true }),
     /** 选区变化后刷新「添加到对话」浮动按钮；{ hide: true } 用于滚动中临时隐藏 */
     updateSelectionAction: (rect, options) => updateSelectionAction(rect, options),
     /** 从设置重新加载指令列表（设置被外部更新后调用） */
