@@ -109,6 +109,21 @@ export const icons = {
     '<circle cx="8" cy="8" r="2.2"/>' +
       '<path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/>'
   ),
+  // 设置页分区图标
+  pencil: svg('<path d="M11.2 2.4l2.4 2.4L5.2 13.2 2.4 13.6l.4-2.8z"/><path d="M9.6 4l2.4 2.4"/>'),
+  eye: svg(
+    '<path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8 12.1 12.2 8 12.2 1.5 8 1.5 8z"/>' +
+      '<circle cx="8" cy="8" r="1.9"/>'
+  ),
+  keyboard: svg(
+    '<rect x="1.5" y="4" width="13" height="8" rx="1.5"/>' +
+      '<path d="M4.1 6.6h.01M6.1 6.6h.01M8.1 6.6h.01M10.1 6.6h.01M12.1 6.6h.01M4.1 9.1h.01M6.1 9.1h.01M8.1 9.1h.01M10.1 9.1h.01M12.1 9.1h.01"/>'
+  ),
+  external: svg(
+    '<path d="M9 2h5v5"/><path d="M14 2L7.5 8.5"/>' +
+      '<path d="M12 9.5V13a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5H7"/>'
+  ),
+  chevronLeft: svg('<path d="M10 3.5L5.5 8 10 12.5"/>'),
   stop: svg('<rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.2" fill="currentColor" stroke="none"/>'),
   list: svg(
     '<path d="M5.5 4.2h9M5.5 8h9M5.5 11.8h9"/>' +

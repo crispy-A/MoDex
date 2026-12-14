@@ -114,8 +114,17 @@ function createAppMenu({ getWindow }) {
     {
       label: '帮助',
       submenu: [
-        { label: '键盘快捷键', click: () => showShortcuts(getWindow && getWindow()) },
-        { label: '关于 MoDex', click: () => showAbout(getWindow && getWindow()) },
+        // 设置页是界面唯一入口（原生菜单栏已隐藏，仅保留应用菜单对象）。
+        // 这里通过 menu:action 转给渲染层 dispatch，避免再弹出与应用风格不一致的原生对话框。
+        {
+          label: '设置…',
+          accelerator: 'CmdOrCtrl+,',
+          registerAccelerator: false,
+          click: () => send('app:settings'),
+        },
+        { type: 'separator' },
+        { label: '键盘快捷键', click: () => send('app:settings-shortcuts') },
+        { label: '关于 MoDex', click: () => send('app:settings-about') },
       ],
     },
   ]

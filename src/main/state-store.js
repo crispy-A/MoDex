@@ -22,8 +22,13 @@ const {
   MAX_OUTPUT_TOKENS,
 } = require('./ai/ai-options.js')
 const { MAX_CUSTOM_COMMANDS, sanitizeCustomCommands } = require('./ai/ai-commands.js')
+const { sanitizeShortcuts } = require('./settings-shortcuts.js')
 const MAX_RECENT = 10
 const MAX_OPEN_FOLDERS = 12
+const STARTUP_MODES = ['welcome', 'last-file']
+const EDITOR_FONTS = ['mono', 'system']
+const TAB_SIZES = [2, 4]
+const PREVIEW_WIDTHS = ['comfortable', 'wide', 'full']
 
 const NUMERIC_LIMITS = {
   sidebarWidth: { min: 180, max: 520, fallback: 260 },
@@ -54,6 +59,16 @@ const DEFAULT_SETTINGS = Object.freeze({
   aiReasoningEffort: DEFAULT_REASONING_EFFORT,
   // 用户自定义 AI 指令（内置指令由代码提供，不入设置）；结构见 docs/AI-PANEL-SPEC.md §3.11
   aiCustomCommands: Object.freeze([]),
+  // P1：启动 / 编辑器 / 预览偏好（渲染层与主进程同源，见 docs/SETTINGS-PROPOSAL.md §8）
+  restoreFoldersOnStartup: true,
+  startupMode: 'welcome',
+  editorFont: 'mono',
+  tabSize: 2,
+  wordWrap: true,
+  previewSyncScroll: true,
+  previewWidth: 'comfortable',
+  // P2：应用级快捷键覆盖（只保存与默认值不同的项）；清洗见 settings-shortcuts.js
+  shortcuts: Object.freeze({}),
 })
 
 function isPlainObject(value) {
@@ -124,6 +139,18 @@ function sanitizeSettings(raw) {
       ? input.aiReasoningEffort
       : DEFAULT_SETTINGS.aiReasoningEffort,
     aiCustomCommands: sanitizeCustomCommands(input.aiCustomCommands),
+    restoreFoldersOnStartup:
+      typeof input.restoreFoldersOnStartup === 'boolean'
+        ? input.restoreFoldersOnStartup
+        : DEFAULT_SETTINGS.restoreFoldersOnStartup,
+    startupMode: STARTUP_MODES.includes(input.startupMode) ? input.startupMode : DEFAULT_SETTINGS.startupMode,
+    editorFont: EDITOR_FONTS.includes(input.editorFont) ? input.editorFont : DEFAULT_SETTINGS.editorFont,
+    tabSize: TAB_SIZES.includes(Number(input.tabSize)) ? Number(input.tabSize) : DEFAULT_SETTINGS.tabSize,
+    wordWrap: typeof input.wordWrap === 'boolean' ? input.wordWrap : DEFAULT_SETTINGS.wordWrap,
+    previewSyncScroll:
+      typeof input.previewSyncScroll === 'boolean' ? input.previewSyncScroll : DEFAULT_SETTINGS.previewSyncScroll,
+    previewWidth: PREVIEW_WIDTHS.includes(input.previewWidth) ? input.previewWidth : DEFAULT_SETTINGS.previewWidth,
+    shortcuts: sanitizeShortcuts(input.shortcuts),
   }
 }
 
@@ -337,6 +364,10 @@ module.exports = {
   AI_PANEL_MODES,
   AI_CONTEXT_WINDOWS,
   AI_REASONING_EFFORTS,
+  STARTUP_MODES,
+  EDITOR_FONTS,
+  TAB_SIZES,
+  PREVIEW_WIDTHS,
   MAX_RECENT,
   MAX_OPEN_FOLDERS,
   MAX_CUSTOM_COMMANDS,

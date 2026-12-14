@@ -110,6 +110,17 @@
         >
           <span class="icon" data-icon="ai"></span>
         </button>
+
+        <button
+          class="tb-btn tb-icon-btn"
+          id="settings-toggle"
+          type="button"
+          data-action="open-settings"
+          title="设置 (Ctrl+,)"
+          aria-label="设置"
+        >
+          <span class="icon" data-icon="settings"></span>
+        </button>
       </header>
 
       <!-- 左侧多文件夹工作区（Codex 项目列表风格） -->
@@ -357,198 +368,704 @@
         </div>
 
         <div id="ai-rail">
-          <span class="ai-rail-mark" data-icon="ai" aria-hidden="true"></span>
+          <button class="ai-rail-mark" id="ai-rail-mark" type="button" title="展开 AI 对话" aria-label="展开 AI 对话">
+            <span data-icon="ai" aria-hidden="true"></span>
+          </button>
           <button class="ai-rail-btn" id="ai-rail-new-chat" type="button" title="新对话" aria-label="新对话">
             <span data-icon="plus"></span>
           </button>
           <button class="ai-rail-btn" id="ai-rail-history" type="button" title="历史对话" aria-label="历史对话">
             <span data-icon="clock"></span>
           </button>
-          <span class="ai-rail-spacer"></span>
-          <button class="ai-rail-btn" id="ai-expand" type="button" title="展开 AI 面板" aria-label="展开 AI 面板">
-            <span data-icon="chevron" class="ai-expand-chevron"></span>
-          </button>
         </div>
       </aside>
 
-      <!-- AI 设置弹窗 -->
-      <div id="ai-settings" class="ai-modal-backdrop" hidden>
-        <div class="ai-modal" role="dialog" aria-modal="true" aria-labelledby="ai-settings-title">
-          <header class="ai-modal-head">
-            <div>
-              <h2 id="ai-settings-title">AI 设置</h2>
-              <p>配置 AI 助手使用的模型与密钥，仅保存在本机。</p>
+      <!-- 设置页：左侧分组导航 + 右侧单页表单（Codex 式）。Ctrl+, / 工具栏齿轮 / 帮助菜单打开 -->
+      <div id="settings" class="settings" hidden>
+        <div class="settings-scrim" data-settings-close></div>
+        <section class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+          <aside class="settings-nav">
+            <div class="settings-nav-head">
+              <span class="settings-nav-title">设置</span>
+              <kbd>Ctrl ,</kbd>
             </div>
-            <button class="ai-icon-btn" id="ai-settings-close" type="button" title="关闭" aria-label="关闭 AI 设置">
-              <span data-icon="close"></span>
-            </button>
-          </header>
+            <label class="settings-search">
+              <span class="icon" data-icon="search" aria-hidden="true"></span>
+              <input
+                id="settings-search-input"
+                type="text"
+                placeholder="搜索设置"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="搜索设置"
+              />
+            </label>
+            <nav class="settings-nav-list" role="tablist" aria-label="设置分区">
+              <div class="settings-nav-group">界面</div>
+              <button class="settings-nav-item is-active" type="button" role="tab" aria-selected="true" data-settings-nav="general">
+                <span class="icon" data-icon="settings" aria-hidden="true"></span>通用
+              </button>
+              <button class="settings-nav-item" type="button" role="tab" aria-selected="false" data-settings-nav="editor">
+                <span class="icon" data-icon="pencil" aria-hidden="true"></span>编辑
+              </button>
+              <button class="settings-nav-item" type="button" role="tab" aria-selected="false" data-settings-nav="preview">
+                <span class="icon" data-icon="eye" aria-hidden="true"></span>预览
+              </button>
+              <div class="settings-nav-group">助手与信息</div>
+              <button class="settings-nav-item" type="button" role="tab" aria-selected="false" data-settings-nav="ai">
+                <span class="icon" data-icon="ai" aria-hidden="true"></span>AI 助手
+              </button>
+              <button class="settings-nav-item" type="button" role="tab" aria-selected="false" data-settings-nav="shortcuts">
+                <span class="icon" data-icon="keyboard" aria-hidden="true"></span>快捷键
+              </button>
+              <button class="settings-nav-item" type="button" role="tab" aria-selected="false" data-settings-nav="about">
+                <span class="icon" data-icon="info" aria-hidden="true"></span>关于与数据
+              </button>
+            </nav>
+            <div class="settings-nav-foot">
+              <span id="settings-nav-version">MoDex</span>
+              <span>仅保存在本机</span>
+            </div>
+          </aside>
 
-          <div class="ai-settings-form">
-            <div class="ai-field">
-              <div class="ai-field-label-row">
-                <label>供应商</label>
-                <span class="ai-field-tag">Responses API</span>
+          <div class="settings-main">
+            <header class="settings-head">
+              <button class="settings-back" id="settings-back" type="button" hidden aria-label="返回上一页">
+                <span class="icon" data-icon="chevronLeft" aria-hidden="true"></span>返回
+              </button>
+              <div class="settings-head-text">
+                <h1 id="settings-title">通用</h1>
+                <p id="settings-subtitle">外观与界面布局</p>
               </div>
-              <div class="ai-static-field">
-                <span>DeepSeek</span>
-                <span class="ai-static-note">当前版本固定，接口层预留其它供应商</span>
+              <button class="icon-btn settings-close" id="settings-close" type="button" title="关闭设置 (Esc)" aria-label="关闭设置">
+                <span class="icon" data-icon="close" aria-hidden="true"></span>
+              </button>
+            </header>
+
+            <div class="settings-scroll" id="settings-scroll">
+              <div id="settings-search-results" class="settings-search-results" hidden></div>
+
+              <!-- ======================================================== 通用 -->
+              <div class="settings-page" data-settings-page="general">
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>外观</h2>
+                    <span class="settings-section-note">修改立即生效</span>
+                  </div>
+                  <div class="settings-row" data-settings-row="theme" data-settings-keywords="主题 theme 浅色 深色 跟随系统 外观 配色">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">主题</div>
+                      <div class="settings-row-desc">跟随系统会随 Windows 明暗设置自动切换</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="settings-seg" id="settings-theme" role="group" aria-label="主题">
+                        <button type="button" data-theme-value="system" aria-pressed="false">跟随系统</button>
+                        <button type="button" data-theme-value="light" aria-pressed="false">浅色</button>
+                        <button type="button" data-theme-value="dark" aria-pressed="false">深色</button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>启动</h2>
+                  </div>
+                  <div class="settings-row" data-settings-row="restore-folders" data-settings-keywords="启动 恢复 文件夹 上次 打开 restore">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">恢复上次打开的文件夹</div>
+                      <div class="settings-row-desc">启动时重新打开上次退出时打开的文件夹；关闭后从欢迎页开始</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-switch" id="settings-restore-folders" role="switch" aria-checked="true" aria-label="恢复上次打开的文件夹" tabindex="0"></span>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="startup-mode" data-settings-keywords="启动 打开 欢迎页 上次文件 startup">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">启动时打开</div>
+                      <div class="settings-row-desc">选择启动后进入欢迎页，或直接打开上次编辑的文件</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <select class="settings-select" id="settings-startup-mode" aria-label="启动时打开">
+                        <option value="welcome">欢迎页</option>
+                        <option value="last-file">上次打开的文件</option>
+                      </select>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head"><h2>界面</h2></div>
+                  <div class="settings-row" data-settings-row="view-mode" data-settings-keywords="默认视图 视图 编辑 分栏 预览 view">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">默认视图</div>
+                      <div class="settings-row-desc">打开文档时使用的初始视图，可用 Ctrl+1 / 2 / 3 随时切换</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="settings-seg" id="settings-view-mode" role="group" aria-label="默认视图">
+                        <button type="button" data-view-mode="edit" aria-pressed="false">编辑</button>
+                        <button type="button" data-view-mode="split" aria-pressed="false">分栏</button>
+                        <button type="button" data-view-mode="preview" aria-pressed="false">预览</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="sidebar-visible" data-settings-keywords="侧栏 显示 隐藏 sidebar 显示侧栏">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">显示侧栏</div>
+                      <div class="settings-row-desc">显示左侧文件夹列表，Ctrl+Shift+E 切换</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span
+                        class="settings-switch"
+                        id="settings-sidebar-visible"
+                        role="switch"
+                        aria-checked="true"
+                        aria-label="显示侧栏"
+                        tabindex="0"
+                      ></span>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="sidebar-width" data-settings-keywords="侧栏 宽度 像素 sidebar width">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">侧栏宽度</div>
+                      <div class="settings-row-desc">也可以直接拖拽侧栏右缘调整，范围 180–520px</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="settings-stepper">
+                        <button class="settings-stepper-btn" type="button" data-stepper="sidebarWidth" data-stepper-delta="-10" aria-label="减小侧栏宽度">−</button>
+                        <input
+                          class="settings-stepper-input"
+                          id="settings-sidebar-width"
+                          type="text"
+                          inputmode="numeric"
+                          value="260"
+                          aria-label="侧栏宽度"
+                        />
+                        <span class="settings-stepper-unit">px</span>
+                        <button class="settings-stepper-btn" type="button" data-stepper="sidebarWidth" data-stepper-delta="10" aria-label="增大侧栏宽度">＋</button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <div class="settings-page-foot">
+                  <button class="settings-link" type="button" data-settings-reset="general">恢复本页默认值</button>
+                </div>
+              </div>
+
+              <!-- ======================================================== 编辑 -->
+              <div class="settings-page" data-settings-page="editor" hidden>
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>文字</h2>
+                    <span class="settings-section-note">修改立即生效</span>
+                  </div>
+                  <div class="settings-row" data-settings-row="font-size" data-settings-keywords="正文字号 字号 字体大小 font size 缩放">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">正文字号</div>
+                      <div class="settings-row-desc">编辑器正文字号 12–24px，Ctrl+= / Ctrl+- 也可调整</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="settings-stepper">
+                        <button class="settings-stepper-btn" type="button" data-stepper="fontSize" data-stepper-delta="-1" aria-label="减小字号">−</button>
+                        <input
+                          class="settings-stepper-input settings-stepper-input-narrow"
+                          id="settings-font-size"
+                          type="text"
+                          inputmode="numeric"
+                          value="15"
+                          aria-label="正文字号"
+                        />
+                        <span class="settings-stepper-unit">px</span>
+                        <button class="settings-stepper-btn" type="button" data-stepper="fontSize" data-stepper-delta="1" aria-label="增大字号">＋</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="editor-font" data-settings-keywords="编辑器字体 等宽 系统 字体">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">编辑器字体</div>
+                      <div class="settings-row-desc">等宽字体适合对齐 Markdown 源码；系统字体更接近正文阅读体验</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="settings-seg" id="settings-editor-font" role="group" aria-label="编辑器字体">
+                        <button type="button" data-editor-font="mono" aria-pressed="false">等宽</button>
+                        <button type="button" data-editor-font="system" aria-pressed="false">系统</button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head"><h2>输入</h2></div>
+                  <div class="settings-row" data-settings-row="tab-size" data-settings-keywords="tab 缩进 宽度 空格 indent">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">Tab 宽度</div>
+                      <div class="settings-row-desc">Tab 键与多行缩进插入的空格数</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="settings-seg" id="settings-tab-size" role="group" aria-label="Tab 宽度">
+                        <button type="button" data-tab-size="2" aria-pressed="false">2 空格</button>
+                        <button type="button" data-tab-size="4" aria-pressed="false">4 空格</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="word-wrap" data-settings-keywords="自动换行 换行 折行 wrap">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">自动换行</div>
+                      <div class="settings-row-desc">长行在窗口边缘自动折行；关闭后横向滚动，不改变文件内容</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-switch" id="settings-word-wrap" role="switch" aria-checked="true" aria-label="自动换行" tabindex="0"></span>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>文件与保存</h2>
+                    <span class="settings-section-note">以下为固定行为</span>
+                  </div>
+                  <div class="settings-row" data-settings-row="auto-save" data-settings-keywords="自动保存 保存 10 秒 autosave">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">自动保存</div>
+                      <div class="settings-row-desc">停止修改 10 秒后静默保存；切换、新建与关闭文档时也会保存</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-value">固定开启 · 10 秒</span>
+                      <span class="settings-tag">固定</span>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="paste-image" data-settings-keywords="粘贴 图片 assets 格式 png jpeg">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">粘贴图片</div>
+                      <div class="settings-row-desc">自动保存到文档目录并插入相对引用，Ctrl+Z 可撤销</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-value">assets/ · 7 种格式</span>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="text-limit" data-settings-keywords="文本上限 5 MB UTF-8 文件大小">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">文本上限</div>
+                      <div class="settings-row-desc">超过上限的文件不会被打开，仅支持 UTF-8 编码</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-value">5 MB · UTF-8</span>
+                    </div>
+                  </div>
+                </section>
+
+                <div class="settings-page-foot">
+                  <button class="settings-link" type="button" data-settings-reset="editor">恢复本页默认值</button>
+                </div>
+              </div>
+
+              <!-- ======================================================== 预览 -->
+              <div class="settings-page" data-settings-page="preview" hidden>
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>预览样式</h2>
+                    <span class="settings-section-note">深浅主题各自适配</span>
+                  </div>
+                  <div class="settings-row settings-row-stack" data-settings-row="preview-style" data-settings-keywords="预览样式 样式 github vue notion 飞书 tailwind 衬线 codex">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">预览样式</div>
+                      <div class="settings-row-desc">仅作用于预览区；缩略图与真实预览使用同一套 Markdown 渲染与样式</div>
+                    </div>
+                    <div class="settings-style-grid" id="settings-preview-styles" role="radiogroup" aria-label="预览样式"></div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head"><h2>阅读</h2></div>
+                  <div class="settings-row" data-settings-row="preview-sync-scroll" data-settings-keywords="同步滚动 滚动 sync scroll">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">同步滚动</div>
+                      <div class="settings-row-desc">编辑区与预览区按比例双向同步滚动</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-switch" id="settings-preview-sync" role="switch" aria-checked="true" aria-label="同步滚动" tabindex="0"></span>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="preview-width" data-settings-keywords="内容宽度 宽度 阅读 宽屏 preview width">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">内容宽度</div>
+                      <div class="settings-row-desc">预览正文的最大宽度，宽屏下阅读更舒适</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <select class="settings-select" id="settings-preview-width" aria-label="预览内容宽度">
+                        <option value="comfortable">舒适 · 680px</option>
+                        <option value="wide">宽松 · 820px</option>
+                        <option value="full">全宽</option>
+                      </select>
+                    </div>
+                  </div>
+                </section>
+
+                <div class="settings-note">
+                  <span class="icon" data-icon="info" aria-hidden="true"></span>
+                  <p>预览不会执行 Markdown 中的原始 HTML；外部链接只允许 http/https，并交给系统浏览器打开。样式不影响导出与源文件。</p>
+                </div>
+
+                <div class="settings-page-foot">
+                  <button class="settings-link" type="button" data-settings-reset="preview">恢复本页默认值</button>
+                </div>
+              </div>
+
+              <!-- ======================================================== AI 助手 -->
+              <div class="settings-page" data-settings-page="ai" hidden>
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>连接</h2>
+                    <span class="settings-section-note">密钥只保存在本机</span>
+                  </div>
+                  <div class="settings-row" data-settings-row="ai-provider" data-settings-keywords="供应商 deepseek responses api">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">供应商</div>
+                      <div class="settings-row-desc">所有请求由主进程通过 Electron net.fetch 发出，渲染层没有网络权限</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-value">DeepSeek</span>
+                      <span class="settings-tag">Responses API</span>
+                    </div>
+                  </div>
+                  <div class="settings-row settings-row-key" data-settings-row="ai-key" data-settings-keywords="api key 密钥 令牌 连接 测试 masked">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">API Key</div>
+                      <div class="settings-row-desc">使用系统密钥环（safeStorage / DPAPI）加密后保存在本机，渲染层只能看到掩码</div>
+                    </div>
+                    <div class="settings-row-control settings-row-control-key">
+                      <div class="settings-key-line">
+                        <span class="settings-keyfield" id="settings-key-masked">••••••••••••</span>
+                        <span class="settings-chip" id="settings-key-status" data-state="empty">未配置</span>
+                      </div>
+                      <div class="settings-key-actions">
+                        <button class="settings-link" id="settings-key-edit" type="button">配置密钥</button>
+                        <span class="settings-dot-sep">·</span>
+                        <button class="settings-link" id="settings-key-test" type="button">测试连接</button>
+                        <span class="settings-dot-sep">·</span>
+                        <button class="settings-link settings-link-danger" id="settings-key-clear" type="button" hidden>清除密钥</button>
+                        <span class="settings-key-time" id="settings-key-time"></span>
+                      </div>
+                      <div class="settings-key-form" id="settings-key-form" hidden>
+                        <input
+                          class="settings-input"
+                          id="settings-key-input"
+                          type="password"
+                          autocomplete="off"
+                          spellcheck="false"
+                          placeholder="粘贴 DeepSeek API Key（sk-…）"
+                          aria-label="DeepSeek API Key"
+                        />
+                        <button class="settings-btn settings-btn-primary" id="settings-key-save" type="button">保存并验证</button>
+                        <button class="settings-link" id="settings-key-cancel" type="button">取消</button>
+                      </div>
+                      <p class="settings-key-status-text" id="settings-key-status-text" hidden></p>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>生成参数</h2>
+                    <span class="settings-section-note">作用于所有新请求</span>
+                  </div>
+                  <div class="settings-row settings-row-stack" data-settings-row="ai-model" data-settings-keywords="默认模型 模型 deepseek flash v4 pro">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">默认模型</div>
+                      <div class="settings-row-desc">面板内仍可临时切换；这里设置新请求的默认模型</div>
+                    </div>
+                    <div class="settings-model-grid" id="settings-model-cards" role="radiogroup" aria-label="默认模型"></div>
+                  </div>
+                  <div class="settings-row" data-settings-row="ai-reasoning" data-settings-keywords="思考等级 思考 effort reasoning 推理">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">思考等级</div>
+                      <div class="settings-row-desc">越高越谨慎，耗时与消耗也更高；关闭后不输出思考过程</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="settings-seg" id="settings-reasoning" role="group" aria-label="思考等级">
+                        <button type="button" data-reasoning-effort="none" aria-pressed="false">关闭</button>
+                        <button type="button" data-reasoning-effort="low" aria-pressed="false">低</button>
+                        <button type="button" data-reasoning-effort="high" aria-pressed="false">高</button>
+                        <button type="button" data-reasoning-effort="max" aria-pressed="false">最高</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="ai-context-window" data-settings-keywords="上下文窗口 context window token 1M 128K">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">上下文窗口</div>
+                      <div class="settings-row-desc">对话历史与当前文档的输入预算，超出时自动裁剪最早消息</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <select class="settings-select" id="settings-context-window" aria-label="上下文窗口"></select>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="ai-max-output" data-settings-keywords="最大输出 token 输出 max output">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">最大输出</div>
+                      <div class="settings-row-desc">单次回答的 token 上限，思考内容也计入其中</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <select class="settings-select" id="settings-max-output" aria-label="最大输出 token"></select>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="ai-include-context" data-settings-keywords="附带当前文档 上下文 include context">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">默认附带当前文档</div>
+                      <div class="settings-row-desc">关闭时只发送你引用的选中内容；打开后每次提问都附带整篇文档</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span
+                        class="settings-switch"
+                        id="settings-include-context"
+                        role="switch"
+                        aria-checked="false"
+                        aria-label="默认附带当前文档"
+                        tabindex="0"
+                      ></span>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head"><h2>指令与数据</h2></div>
+                  <div class="settings-row" data-settings-row="ai-commands" data-settings-keywords="自定义指令 指令 管理 内置">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">自定义指令</div>
+                      <div class="settings-row-desc">内置 11 条；可管理自定义指令、导入导出 JSON（最多 40 条）</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-value" id="settings-commands-count">11 条内置</span>
+                      <button class="settings-btn" id="settings-commands-manage" type="button" data-settings-open-page="ai-commands">
+                        管理指令…
+                      </button>
+                    </div>
+                  </div>
+                  <div class="settings-row" data-settings-row="ai-sessions" data-settings-keywords="本地会话 历史 清除 session">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">本地会话</div>
+                      <div class="settings-row-desc">会话只保存在本机；清除前会再次确认</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <span class="settings-value" id="settings-session-count">读取中…</span>
+                      <button class="settings-btn settings-btn-danger" id="settings-clear-sessions" type="button">清除全部…</button>
+                    </div>
+                  </div>
+                  <div class="settings-note">
+                    <span class="icon" data-icon="info" aria-hidden="true"></span>
+                    <p>API Key 只在主进程中使用；只有当你打开「附带当前文档」或引用选中内容时，才会把对应文字发送给 DeepSeek。未配置 Key 时，编辑与预览完全不联网。</p>
+                  </div>
+                </section>
+
+                <div class="settings-page-foot">
+                  <button class="settings-link" type="button" data-settings-reset="ai">恢复本页默认值（不含密钥与会话）</button>
+                </div>
+              </div>
+
+              <!-- ======================================================== AI 指令子页 -->
+              <div class="settings-page" data-settings-page="ai-commands" data-settings-subpage="true" hidden>
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>内置指令</h2>
+                    <span class="settings-section-note">11 条 · 只读</span>
+                  </div>
+                  <div class="settings-builtin-list" id="settings-builtin-list"></div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>自定义指令</h2>
+                    <span class="settings-section-note" id="settings-commands-limit">最多 40 条</span>
+                  </div>
+                  <div class="settings-custom-list" id="settings-custom-list"></div>
+                  <p class="settings-empty" id="settings-custom-empty" hidden>还没有自定义指令。可以在下方新建，或从 JSON 导入。</p>
+
+                  <div class="settings-command-form" id="settings-command-form">
+                    <input id="settings-cmd-id" type="hidden" />
+                    <div class="settings-field">
+                      <label for="settings-cmd-label">名称</label>
+                      <input class="settings-input" id="settings-cmd-label" type="text" maxlength="24" placeholder="例如：改成正式语气" autocomplete="off" />
+                    </div>
+                    <div class="settings-field">
+                      <label for="settings-cmd-prompt">提示词</label>
+                      <textarea
+                        class="settings-textarea"
+                        id="settings-cmd-prompt"
+                        rows="4"
+                        maxlength="2000"
+                        spellcheck="false"
+                        placeholder="例如：把下面的文字改成正式、简洁的商务语气，保留原意。"
+                      ></textarea>
+                      <p class="settings-field-hint">作用域为「选区 / 文档」时会自动附带对应内容；回答去向会决定是否追加输出约束。</p>
+                    </div>
+                    <div class="settings-field-row">
+                      <div class="settings-field">
+                        <label for="settings-cmd-scope">作用域</label>
+                        <select class="settings-select" id="settings-cmd-scope">
+                          <option value="selection">选区（需要先选中文字）</option>
+                          <option value="document">当前文档</option>
+                          <option value="none">不附带内容</option>
+                        </select>
+                      </div>
+                      <div class="settings-field">
+                        <label for="settings-cmd-apply">回答去向</label>
+                        <select class="settings-select" id="settings-cmd-apply">
+                          <option value="replace">替换选区</option>
+                          <option value="insert">插入到光标</option>
+                          <option value="append">追加到文末</option>
+                          <option value="document">预览更改后应用（回答为完整新文）</option>
+                          <option value="none">仅回答</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="settings-command-form-actions">
+                      <button class="settings-btn settings-btn-primary" id="settings-cmd-save" type="button">添加指令</button>
+                      <button class="settings-link" id="settings-cmd-cancel" type="button" hidden>取消编辑</button>
+                      <span class="settings-foot-spacer"></span>
+                      <input id="settings-cmd-import-file" type="file" accept=".json,application/json" hidden />
+                      <button class="settings-btn" id="settings-cmd-import" type="button" title="从 JSON 文件导入">导入文件</button>
+                      <button class="settings-btn" id="settings-cmd-import-paste" type="button" title="从剪贴板读取 JSON 导入">从剪贴板导入</button>
+                      <button class="settings-btn" id="settings-cmd-export" type="button" title="把自定义指令复制为 JSON">导出（复制 JSON）</button>
+                    </div>
+                    <p class="settings-status-text" id="settings-cmd-status" hidden></p>
+                  </div>
+                </section>
+
+                <div class="settings-page-foot">
+                  <button class="settings-link" type="button" id="settings-cmd-new">新建指令</button>
+                </div>
+              </div>
+
+              <!-- ======================================================== 快捷键 -->
+              <div class="settings-page" data-settings-page="shortcuts" hidden>
+                <section class="settings-section">
+                  <div class="settings-section-head">
+                    <h2>快捷键方案</h2>
+                    <span class="settings-section-note">点击「录制」后按下新的组合键，Esc 取消</span>
+                  </div>
+                  <div class="settings-row" data-settings-row="shortcuts" data-settings-keywords="快捷键 自定义 录制 冲突 恢复默认 shortcut">
+                    <div class="settings-row-text">
+                      <div class="settings-row-label">自定义快捷键</div>
+                      <div class="settings-row-desc">只作用于应用级动作；编辑器内置键位（Ctrl+B/I/K、Ctrl+Z/X/C/V/A 等）不可覆盖</div>
+                    </div>
+                    <div class="settings-row-control">
+                      <button class="settings-btn" id="settings-shortcuts-reset-all" type="button">全部恢复默认</button>
+                    </div>
+                  </div>
+                  <div class="settings-shortcut-groups" id="settings-shortcut-groups"></div>
+                  <p class="settings-status-text" id="settings-shortcuts-status" hidden></p>
+                </section>
+                <div class="settings-note">
+                  <span class="icon" data-icon="info" aria-hidden="true"></span>
+                  <p>录制时按 Esc 取消；与保留键位或其它动作冲突的组合不会被保存。自定义快捷键只保存在本机。</p>
+                </div>
+              </div>
+
+              <!-- ======================================================== 关于与数据 -->
+              <div class="settings-page" data-settings-page="about" hidden>
+                <section class="settings-section">
+                  <div class="settings-section-head"><h2>版本</h2></div>
+                  <div class="settings-kv-list">
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">MoDex</span>
+                      <span class="settings-kv-value settings-kv-mono" id="settings-about-version">—</span>
+                    </div>
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">运行环境</span>
+                      <span class="settings-kv-value settings-kv-mono" id="settings-about-env">—</span>
+                    </div>
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">界面语言</span>
+                      <span class="settings-kv-value">简体中文</span>
+                      <span class="settings-tag">即将支持更多</span>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head"><h2>本机数据</h2></div>
+                  <div class="settings-kv-list">
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">数据目录</span>
+                      <span class="settings-kv-value settings-kv-mono" id="settings-userdata-path">读取中…</span>
+                      <button class="settings-link" id="settings-open-userdata" type="button">打开目录</button>
+                    </div>
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">最近打开记录</span>
+                      <span class="settings-kv-value" id="settings-recent-summary">—</span>
+                      <button class="settings-link settings-link-danger" id="settings-clear-recent" type="button">清空记录</button>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head"><h2>设置备份</h2></div>
+                  <div class="settings-kv-list">
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">导出设置</span>
+                      <span class="settings-kv-value">外观 / 编辑器 / 预览 / AI 生成参数 / 快捷键 / 自定义指令（不含 API Key 与会话）</span>
+                      <button class="settings-btn" id="settings-export-backup" type="button">复制 JSON</button>
+                    </div>
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">导入设置</span>
+                      <span class="settings-kv-value">从备份 JSON 恢复；非法项由主进程清洗</span>
+                      <span class="settings-key-actions">
+                        <input id="settings-import-file" type="file" accept=".json,application/json" hidden />
+                        <button class="settings-btn" id="settings-import-backup" type="button">导入文件</button>
+                        <button class="settings-btn" id="settings-import-paste" type="button">从剪贴板导入</button>
+                      </span>
+                    </div>
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">状态</span>
+                      <span class="settings-kv-value settings-kv-mono" id="settings-backup-status" aria-live="polite">—</span>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-section-head"><h2>开源与致谢</h2></div>
+                  <div class="settings-kv-list">
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">许可证</span>
+                      <span class="settings-kv-value">MIT License · Copyright (c) 2026 crispy-A</span>
+                      <button class="settings-link settings-link-external" type="button" data-settings-link="license">查看 LICENSE</button>
+                    </div>
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">第三方组件</span>
+                      <span class="settings-kv-value">markdown-it、Electron 及开源依赖</span>
+                      <button class="settings-link settings-link-external" type="button" data-settings-link="third-party">第三方声明</button>
+                    </div>
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">项目主页</span>
+                      <span class="settings-kv-value settings-kv-mono">github.com/crispy-A/MoDex</span>
+                      <button class="settings-link settings-link-external" type="button" data-settings-link="repo">在浏览器打开</button>
+                    </div>
+                    <div class="settings-kv-row">
+                      <span class="settings-kv-key">更新</span>
+                      <span class="settings-kv-value">当前版本手动更新；自动更新将在后续版本提供</span>
+                      <button class="settings-link settings-link-external" type="button" data-settings-link="releases">查看更新日志</button>
+                    </div>
+                  </div>
+                </section>
+
+                <div class="settings-note">
+                  <span class="icon" data-icon="info" aria-hidden="true"></span>
+                  <p>MoDex 是本地优先的编辑器：不上传文档、不收集使用数据、无需账号。唯一需要联网的功能是 AI 助手，且必须由你主动配置 API Key 并触发请求。</p>
+                </div>
               </div>
             </div>
 
-            <div class="ai-field">
-              <label for="ai-key-input">API Key</label>
-              <div class="ai-input-wrap">
-                <input
-                  id="ai-key-input"
-                  type="password"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="尚未配置 API Key"
-                />
-              </div>
-              <p class="ai-field-hint">在 DeepSeek 控制台创建；保存时会在本机发起一次轻量连接验证。</p>
-            </div>
-
-            <div class="ai-field">
-              <label for="ai-model-select">默认模型</label>
-              <select id="ai-model-select" class="ai-select">
-                <option value="deepseek-flash">DeepSeek Flash</option>
-                <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
-              </select>
-            </div>
-
-            <div class="ai-field">
-              <label for="ai-context-window">上下文窗口</label>
-              <select id="ai-context-window" class="ai-select">
-                <option value="auto">自动（1M）</option>
-                <option value="32k">32K</option>
-                <option value="64k">64K</option>
-                <option value="128k" selected>128K（推荐）</option>
-                <option value="256k">256K</option>
-                <option value="512k">512K</option>
-                <option value="1m">1M</option>
-              </select>
-              <p class="ai-field-hint">控制对话历史与当前文档的输入预算，超出时自动裁剪最早消息。</p>
-            </div>
-
-            <div class="ai-field">
-              <label for="ai-max-output">最大输出 token</label>
-              <select id="ai-max-output" class="ai-select">
-                <option value="4096">4K</option>
-                <option value="8192" selected>8K（推荐）</option>
-                <option value="16384">16K</option>
-                <option value="32768">32K</option>
-                <option value="65536">64K</option>
-                <option value="131072">128K</option>
-                <option value="393216">384K（上限）</option>
-              </select>
-              <p class="ai-field-hint">DeepSeek 官方单次输出上限 384K，思考内容也计入输出额度。</p>
-            </div>
-
-            <div class="ai-field">
-              <label for="ai-reasoning-effort">思考等级</label>
-              <select id="ai-reasoning-effort" class="ai-select">
-                <option value="none">关闭（最快最省）</option>
-                <option value="low">低</option>
-                <option value="high" selected>高（默认）</option>
-                <option value="max">最高</option>
-              </select>
-              <p class="ai-field-hint">对应 Responses API reasoning.effort，默认 high，none 关闭思考。</p>
-            </div>
-
-            <div class="ai-field ai-test-field">
-              <div class="ai-test-left">
-                <label>连接测试</label>
-                <span id="ai-connection-status">未测试</span>
-              </div>
-              <button class="ai-btn ai-btn-ghost" id="ai-test-connection" type="button">测试连接</button>
-            </div>
-
-            <div class="ai-security-note">
-              <span class="ai-security-icon" data-icon="alert" aria-hidden="true"></span>
-              <p>API Key 使用系统密钥环（Electron safeStorage）加密后保存在本机，不写入文档、不随文件同步，也不会提交到仓库。</p>
-            </div>
-
-            <p id="ai-settings-status" class="ai-settings-status" hidden></p>
+            <footer class="settings-foot">
+              <span class="settings-save-state" id="settings-save-state">
+                <span class="settings-save-dot"></span>已自动保存 · 设置仅保存在本机
+              </span>
+              <span class="settings-foot-spacer"></span>
+              <kbd>Esc</kbd>
+              <span class="settings-foot-hint">关闭</span>
+              <button class="settings-btn settings-btn-primary" id="settings-done" type="button">完成</button>
+            </footer>
           </div>
-
-          <footer class="ai-modal-foot">
-            <button class="ai-btn ai-btn-danger" id="ai-key-clear" type="button" hidden>清除密钥</button>
-            <span class="ai-foot-spacer"></span>
-            <button class="ai-btn ai-btn-primary" id="ai-key-save" type="button">保存并验证</button>
-          </footer>
-        </div>
-      </div>
-
-      <!-- AI 指令管理弹窗：自定义指令的增删改与导入导出 -->
-      <div id="ai-commands" class="ai-modal-backdrop" hidden>
-        <div class="ai-modal ai-modal-wide" role="dialog" aria-modal="true" aria-labelledby="ai-commands-title">
-          <header class="ai-modal-head">
-            <div>
-              <h2 id="ai-commands-title">AI 指令</h2>
-              <p>自定义指令与内置指令会出现在快捷卡片、输入框「/」菜单和编辑器右键菜单中。指令只保存在本机。</p>
-            </div>
-            <button class="ai-icon-btn" id="ai-commands-close" type="button" title="关闭" aria-label="关闭 AI 指令">
-              <span data-icon="close"></span>
-            </button>
-          </header>
-
-          <div id="ai-commands-body" class="ai-commands-body"></div>
-
-          <div class="ai-settings-form ai-command-form">
-            <input id="ai-cmd-id" type="hidden" />
-            <div class="ai-field">
-              <label for="ai-cmd-label">名称</label>
-              <div class="ai-input-wrap">
-                <input id="ai-cmd-label" type="text" maxlength="24" placeholder="例如：改成正式语气" autocomplete="off" />
-              </div>
-            </div>
-            <div class="ai-field">
-              <label for="ai-cmd-prompt">提示词</label>
-              <div class="ai-input-wrap ai-input-wrap-area">
-                <textarea
-                  id="ai-cmd-prompt"
-                  rows="4"
-                  maxlength="2000"
-                  placeholder="例如：把下面的文字改成正式、简洁的商务语气，保留原意。"
-                  spellcheck="false"
-                ></textarea>
-              </div>
-              <p class="ai-field-hint">作用域为「选区 / 文档」时会自动附带对应内容；回答去向为「替换 / 插入 / 追加」时会自动要求模型只输出正文。</p>
-            </div>
-            <div class="ai-field-row">
-              <div class="ai-field">
-                <label for="ai-cmd-scope">作用域</label>
-                <select id="ai-cmd-scope" class="ai-select">
-                  <option value="selection">选区（需要先选中文字）</option>
-                  <option value="document">当前文档</option>
-                  <option value="none">不附带内容</option>
-                </select>
-              </div>
-              <div class="ai-field">
-                <label for="ai-cmd-apply">回答去向</label>
-                <select id="ai-cmd-apply" class="ai-select">
-                  <option value="replace">替换选区</option>
-                  <option value="insert">插入到光标</option>
-                  <option value="append">追加到文末</option>
-                  <option value="document">预览更改后应用（回答为完整新文）</option>
-                  <option value="none">仅回答</option>
-                </select>
-              </div>
-            </div>
-            <p id="ai-commands-status" class="ai-settings-status" hidden></p>
-          </div>
-
-          <footer class="ai-modal-foot">
-            <input id="ai-cmd-import-file" type="file" accept=".json,application/json" hidden />
-            <button class="ai-btn ai-btn-ghost" id="ai-cmd-import" type="button" title="从 JSON 文件导入">导入文件</button>
-            <button class="ai-btn ai-btn-ghost" id="ai-cmd-import-paste" type="button" title="从剪贴板读取 JSON 导入">从剪贴板导入</button>
-            <button class="ai-btn ai-btn-ghost" id="ai-cmd-export" type="button" title="把自定义指令复制为 JSON">导出（复制 JSON）</button>
-            <span class="ai-foot-spacer"></span>
-            <button class="ai-btn ai-btn-primary" id="ai-cmd-save" type="button">添加 / 保存指令</button>
-          </footer>
-        </div>
+        </section>
       </div>
 
       <!-- 查找栏 -->

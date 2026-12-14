@@ -510,6 +510,8 @@ function registerIpc() {
         home: app.getPath('home'),
         documents: app.getPath('documents'),
         desktop: app.getPath('desktop'),
+        // 设置页「关于与数据」使用：仅用于展示与在资源管理器中打开，渲染层不据此读写任意路径
+        userData: app.getPath('userData'),
       },
       appVersion: app.getVersion(),
     }

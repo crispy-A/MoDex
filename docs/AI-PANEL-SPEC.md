@@ -7,16 +7,22 @@
 > 约定：主进程/安全/协议由 Lead 实现；渲染层 UI 由 `renderer-dev` 实现；QA 独立验收。
 > 写作用域：Lead → `src/main/**`、`src/preload/preload.js`、`scripts/smoke.mjs`、`tests/**`、docs；
 > `renderer-dev` → `src/renderer/**`；双方都不要动对方目录。
+>
+> **设置页迁移说明（v1.1+，2026-12）**：AI 设置（API Key / 模型 / 生成参数 / 连接测试）与自定义指令管理界面已迁移到
+> **统一设置页**（`#settings`，见 `docs/SETTINGS-PROPOSAL.md` 与 `docs/CODEX-UI-DESIGN.md` §13）。
+> `window.api.ai` 契约、生成参数语义（§3.10）与指令契约（§3.11）均**不变**；下文出现的 `#ai-settings` / `#ai-commands`
+> DOM 选择器属于历史实现，以设置页为准（入口按钮 id `#ai-settings-open` / `#ai-commands-open` 保留，点击后深链到设置页
+> `ai` / `ai-commands` 分区）。
 
 ## 1. v1 决策（已确认）
 
-1. API Key：设置弹窗粘贴，`safeStorage` 加密存本机；不读环境变量（v1）。
+1. API Key：设置页「AI 助手」分区粘贴（原 AI 设置弹窗，v1.1+ 已迁移），`safeStorage` 加密存本机；不读环境变量（v1）。
 2. 模型：`deepseek-flash`（默认）/ `deepseek-v4-pro`，注册表驱动。
 3. 文档上下文：**默认关**；面板里有可见开关；3 个快捷提问中「总结当前文档 / 生成文档大纲」自动附带当前文档，「润色选中内容」自动附带选区。
 4. 入口：工具栏右侧 AI 图标（`data-ai-toggle`，**不算 data-action**）、`Ctrl+Shift+A`、视图菜单「AI 写作助手」。
 5. 插入到文档：v1 只做复制；「插入到光标」按钮暂不出现（留 v1.1）。
 6. 历史：最近 200 个本地会话；不做导出。
-7. 形态：A 全高右栏（窗口 ≥ 1180px）；< 1180px 自动覆盖预览区的抽屉；收起为 40px 侧条（rail）。
+7. 形态：A 全高右栏（窗口 ≥ 1180px）；< 1180px 自动覆盖预览区的抽屉；收起为 40px 侧条（rail）。侧条不提供独立展开按钮：点侧条顶部 AI 标识（`#ai-rail-mark`）、工具栏 AI 图标（`rail → open`）或侧条内的新对话 / 历史即可展开。
 
 ## 2. Settings 新增字段（state-store.js）
 
@@ -269,7 +275,7 @@ v1 的 AI 回答只能「复制」，与编辑器之间是单向数据流。v1.2
 
 1. **回答写回文档**：每条回答带「插入到光标 / 追加到文末」按钮；选区类指令的回答额外带「替换选区」。写入走 `editor.replaceRange()`（`execCommand('insertText')`），**Ctrl+Z 可撤销**。
 2. **AI 指令**：一段预设提示词 + 作用域 + 回答去向。内置 10 条，用户可自定义（最多 40 条），出现在三处：欢迎区快捷卡片、输入框「/」菜单、编辑器右键菜单「AI · …」。
-3. **自定义指令持久化**：`settings.aiCustomCommands`（主进程清洗落盘），支持导入 / 导出 JSON。
+3. **自定义指令持久化**：`settings.aiCustomCommands`（主进程清洗落盘），支持导入 / 导出 JSON；设置页「关于与数据 → 设置备份」也会把自定义指令随可移植偏好一起导出 / 导入（AI 面板与 `window.api.ai` 契约不变）。
 
 #### 指令结构（渲染层 `src/renderer/js/ai-commands.js` 与主进程 `src/main/ai/ai-commands.js` 共享口径，`tests/ai-commands-contract.test.mjs` 守护）
 
@@ -331,6 +337,10 @@ applyAiResult(mode: 'insert'|'append'|'replace', text: string, target?: { start,
 
 #### 渲染层 DOM（e2e 依赖）
 
+> 迁移说明（v1.1+）：`#ai-settings` / `#ai-commands` 弹窗的 DOM 与打开逻辑已删除；`#ai-commands-open` 等入口按钮保留，
+> 点击后深链到统一设置页。指令管理现为设置页子页（`[data-settings-page="ai-commands"]`：内置只读列表 + 自定义指令列表 /
+> 新建 / 编辑 / 删除 / 导入文件 / 剪贴板导入 / 导出 JSON），下表为指令功能首次落地时的历史 DOM，e2e 选择器已迁移到 `#settings …`。
+
 ```
 #ai-command-list              欢迎区快捷卡片容器（替代原来写死的三张卡）
   button.ai-quick[data-ai-command="<id>"]  卡片；内置 summary/outline/polish 额外带旧版 data-quick-prompt 别名
@@ -350,7 +360,7 @@ applyAiResult(mode: 'insert'|'append'|'replace', text: string, target?: { start,
 
 #### e2e 断言（`src/main/e2e.js` 9.6b，mock 服务新增 `isCommand` 剧本）
 
-卡片数量与别名 / 自定义指令持久化清洗 / 「/」菜单过滤 / 选区指令只附带选中内容（`contextName` 以「选中内容」开头且 `contextChars` 等于选区长度）/ 替换选区写回并剥离围栏与客套 / Ctrl+Z 可撤销 / 插入到光标 / 编辑器右键菜单列出指令与禁用态 / 指令管理弹窗添加并同步 / 清理恢复。mock 对含「只输出改写后的正文」的请求返回带 ``` 围栏与客套首尾的固定正文，用于验证剥离；`/__last-request` 额外记录 `isCommand / contextName / contextChars`。
+卡片数量与别名 / 自定义指令持久化清洗 / 「/」菜单过滤 / 选区指令只附带选中内容（`contextName` 以「选中内容」开头且 `contextChars` 等于选区长度）/ 替换选区写回并剥离围栏与客套 / Ctrl+Z 可撤销 / 插入到光标 / 编辑器右键菜单列出指令与禁用态 / **设置页 AI 指令子页**添加并同步 / 清理恢复。mock 对含「只输出改写后的正文」的请求返回带 ``` 围栏与客套首尾的固定正文，用于验证剥离；`/__last-request` 额外记录 `isCommand / contextName / contextChars`。
 
 #### 单测
 

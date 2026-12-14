@@ -225,9 +225,9 @@ async function runE2E({ win, cli, paths }) {
        );
        return { actions, removed, height: Math.round(toolbar.getBoundingClientRect().height) }`
     )
-    const expectedToolbarActions = ['theme-toggle', 'toggle-sidebar', 'view-edit', 'view-preview', 'view-split']
+    const expectedToolbarActions = ['open-settings', 'theme-toggle', 'toggle-sidebar', 'view-edit', 'view-preview', 'view-split']
     assert(
-      '工具栏只保留 5 个必要入口',
+      '工具栏包含 6 个必要入口（含设置）',
       toolbarCheck && JSON.stringify(toolbarCheck.actions) === JSON.stringify(expectedToolbarActions),
       toolbarCheck && toolbarCheck.actions
     )
@@ -451,14 +451,20 @@ async function runE2E({ win, cli, paths }) {
            visible: !!menu && !menu.hasAttribute('hidden'),
            shortcuts: text.includes('键盘快捷键'),
            about: text.includes('关于 MoDex'),
+           hasSettings: text.includes('设置…'),
          };
          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
          await new Promise((resolve) => setTimeout(resolve, 180));
          return result`
       )
       assert(
-        '帮助菜单包含快捷键与关于',
-        helpMenuOpened === true && helpMenu && helpMenu.visible && helpMenu.shortcuts && helpMenu.about,
+        '帮助菜单包含设置、快捷键与关于',
+        helpMenuOpened === true &&
+          helpMenu &&
+          helpMenu.visible &&
+          helpMenu.hasSettings &&
+          helpMenu.shortcuts &&
+          helpMenu.about,
         helpMenu
       )
 
@@ -1450,42 +1456,60 @@ async function runE2E({ win, cli, paths }) {
         `document.getElementById('ai-toggle').click();
          await new Promise((resolve) => setTimeout(resolve, 250));
          document.getElementById('ai-settings-open').click();
-         await new Promise((resolve) => setTimeout(resolve, 300));
-         return { open: !document.getElementById('ai-settings').hidden }`
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const root = document.getElementById('settings');
+         const page = document.querySelector('#settings .settings-page[data-settings-page="ai"]');
+         return {
+           open: !!root && !root.hidden,
+           pageActive: !!page && !page.hidden,
+           title: (document.getElementById('settings-title') || {}).textContent,
+           legacyModal: !!document.getElementById('ai-settings'),
+         }`
       )
-      assert('AI 设置弹窗可打开', aiSettingsOpen && aiSettingsOpen.open === true, aiSettingsOpen)
+      assert(
+        'AI 面板齿轮打开设置页 AI 分区（旧设置弹窗已退役）',
+        aiSettingsOpen &&
+          aiSettingsOpen.open === true &&
+          aiSettingsOpen.pageActive === true &&
+          aiSettingsOpen.title === 'AI 助手' &&
+          aiSettingsOpen.legacyModal === false,
+        aiSettingsOpen
+      )
 
       const aiKeySaved = await run(
         'ai-key-save',
-        `const input = document.getElementById('ai-key-input');
+        `document.getElementById('settings-key-edit').click();
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         const input = document.getElementById('settings-key-input');
          input.value = 'sk-test-1234567890';
          input.dispatchEvent(new Event('input', { bubbles: true }));
-         document.getElementById('ai-key-save').click();
+         document.getElementById('settings-key-save').click();
          const startedAt = Date.now();
          let state = null;
-         while (Date.now() - startedAt < 12000) {
+         while (Date.now() - startedAt < 15000) {
            await new Promise((resolve) => setTimeout(resolve, 250));
            const bootstrap = await window.api.ai.bootstrap();
-           const status = document.getElementById('ai-connection-status');
+           const chip = document.getElementById('settings-key-status');
+           const status = document.getElementById('settings-key-status-text');
            state = {
              hasKey: bootstrap && bootstrap.hasKey,
              maskedKey: bootstrap && bootstrap.maskedKey,
+             chip: chip ? chip.textContent : '',
              statusText: status ? status.textContent : '',
-             settingsHidden: document.getElementById('ai-settings').hidden,
            };
-           if (state.hasKey && (state.settingsHidden || /成功|ms|毫秒/.test(state.statusText))) break;
+           if (state.hasKey && (/成功|ms|毫秒/.test(state.statusText) || state.chip === '已配置')) break;
          }
          return state`
       )
       assert(
-        '保存 API Key 并验证连接成功（masked）',
+        '设置页保存 API Key 并验证连接成功（masked）',
         aiKeySaved && aiKeySaved.hasKey === true && /7890$/.test(aiKeySaved.maskedKey || ''),
         aiKeySaved
       )
       await run(
         'ai-settings-close',
-        `const close = document.getElementById('ai-settings-close');
-         if (!document.getElementById('ai-settings').hidden && close) close.click();
+        `const close = document.getElementById('settings-close');
+         if (!document.getElementById('settings').hidden && close) close.click();
          await new Promise((resolve) => setTimeout(resolve, 250));
          return true`
       )
@@ -1672,6 +1696,45 @@ async function runE2E({ win, cli, paths }) {
         historyFlow && { count: historyFlow.count, messages: historyFlow.messages }
       )
 
+      // 侧条（rail）不提供独立展开按钮：顶部 AI 标识 / 工具栏 AI 图标 / 侧条内动作都可展开
+      const railToggleFlow = await run(
+        'ai-rail-toggle',
+        `const panel = document.getElementById('ai-panel');
+         const collapse = document.getElementById('ai-collapse');
+         if (collapse) collapse.click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const modeAfterCollapse = panel ? panel.dataset.mode : null;
+         const expandButton = document.getElementById('ai-expand');
+         const railMark = document.getElementById('ai-rail-mark');
+         const railMarkIsButton = !!railMark && railMark.tagName === 'BUTTON';
+         if (railMark) railMark.click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const modeAfterRailMark = panel ? panel.dataset.mode : null;
+         if (collapse) collapse.click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         document.getElementById('ai-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         return {
+           modeAfterCollapse,
+           expandButtonExists: !!expandButton,
+           railMarkIsButton,
+           railMarkLabel: railMark ? railMark.getAttribute('aria-label') : null,
+           modeAfterRailMark,
+           modeAfterToggle: panel ? panel.dataset.mode : null,
+         }`
+      )
+      assert(
+        '侧条无独立展开按钮；顶部 AI 标识与工具栏 AI 图标均可展开侧边对话',
+        railToggleFlow &&
+          railToggleFlow.modeAfterCollapse === 'rail' &&
+          railToggleFlow.expandButtonExists === false &&
+          railToggleFlow.railMarkIsButton === true &&
+          railToggleFlow.railMarkLabel === '展开 AI 对话' &&
+          railToggleFlow.modeAfterRailMark === 'open' &&
+          railToggleFlow.modeAfterToggle === 'open',
+        railToggleFlow
+      )
+
       // 侧条（rail）的历史按钮：展开面板后弹层必须保持打开
       // 回归点：document 的「点击外部关闭」曾只认 #ai-history，导致 rail 按钮点开即被关掉
       const railHistoryFlow = await run(
@@ -1728,19 +1791,19 @@ async function runE2E({ win, cli, paths }) {
       const clearConfirmFlow = await run(
         'ai-clear-confirm-reset',
         `document.getElementById('ai-settings-open').click();
-         await new Promise((resolve) => setTimeout(resolve, 250));
-         const clearBtn = document.getElementById('ai-key-clear');
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const clearBtn = document.getElementById('settings-key-clear');
          const visible = !!clearBtn && !clearBtn.hidden;
          if (clearBtn) clearBtn.click();
          await new Promise((resolve) => setTimeout(resolve, 150));
          const armedText = clearBtn ? clearBtn.textContent.trim() : '';
-         document.getElementById('ai-settings-close').click();
+         document.getElementById('settings-close').click();
          await new Promise((resolve) => setTimeout(resolve, 250));
          document.getElementById('ai-settings-open').click();
-         await new Promise((resolve) => setTimeout(resolve, 250));
+         await new Promise((resolve) => setTimeout(resolve, 350));
          const reopenedText = clearBtn ? clearBtn.textContent.trim() : '';
-         document.getElementById('ai-settings-close').click();
-         await new Promise((resolve) => setTimeout(resolve, 150));
+         document.getElementById('settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 200));
          return { visible, armedText, reopenedText }`
       )
       assert(
@@ -2318,40 +2381,44 @@ async function runE2E({ win, cli, paths }) {
         }
       )
 
-      // 指令管理弹窗：添加自定义指令（表单 → 保存 → 列表与设置同步）
+      // AI 指令子页：添加自定义指令（表单 → 保存 → 列表与设置同步）
       const commandDialogFlow = await run(
         'ai-commands-dialog',
         `document.getElementById('ai-commands-open').click();
-         await new Promise((resolve) => setTimeout(resolve, 250));
-         const overlay = document.getElementById('ai-commands');
-         const open = !!overlay && !overlay.hidden;
-         const beforeCount = document.querySelectorAll('#ai-commands-body [data-ai-custom-command]').length;
-         document.getElementById('ai-cmd-label').value = '转成要点';
-         document.getElementById('ai-cmd-prompt').value = '把下面的内容改写成 3 条要点。';
-         document.getElementById('ai-cmd-scope').value = 'document';
-         document.getElementById('ai-cmd-apply').value = 'none';
-         document.getElementById('ai-cmd-save').click();
-         await new Promise((resolve) => setTimeout(resolve, 450));
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const root = document.getElementById('settings');
+         const page = document.querySelector('#settings .settings-page[data-settings-page="ai-commands"]');
+         const open = !!root && !root.hidden && !!page && !page.hidden;
+         const beforeCount = document.querySelectorAll('#settings-custom-list [data-ai-custom-command]').length;
+         const legacyDialog = !!document.getElementById('ai-commands');
+         document.getElementById('settings-cmd-label').value = '转成要点';
+         document.getElementById('settings-cmd-prompt').value = '把下面的内容改写成 3 条要点。';
+         document.getElementById('settings-cmd-scope').value = 'document';
+         document.getElementById('settings-cmd-apply').value = 'none';
+         document.getElementById('settings-cmd-save').click();
+         await new Promise((resolve) => setTimeout(resolve, 600));
          const settings = await window.api.saveSettings({});
-         const afterCount = document.querySelectorAll('#ai-commands-body [data-ai-custom-command]').length;
+         const afterCount = document.querySelectorAll('#settings-custom-list [data-ai-custom-command]').length;
          const cardIds = [...document.querySelectorAll('#ai-command-list [data-ai-command]')].map((card) => card.dataset.aiCommand);
          const cardTitles = [...document.querySelectorAll('#ai-command-list .ai-quick-title')].map((node) => node.textContent);
-         document.getElementById('ai-commands-close').click();
-         await new Promise((resolve) => setTimeout(resolve, 200));
+         document.getElementById('settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
          return {
            open,
+           legacyDialog,
            beforeCount,
            afterCount,
            persisted: settings.aiCustomCommands.map((command) => ({ id: command.id, label: command.label, scope: command.scope, apply: command.apply })),
            cardIds,
            cardTitles,
-           closed: document.getElementById('ai-commands').hidden,
+           closed: document.getElementById('settings').hidden,
          }`
       )
       assert(
-        '指令管理弹窗可添加自定义指令并同步到设置与快捷卡片',
+        'AI 指令子页可添加自定义指令并同步到设置与快捷卡片',
         commandDialogFlow &&
           commandDialogFlow.open === true &&
+          commandDialogFlow.legacyDialog === false &&
           commandDialogFlow.beforeCount === 1 &&
           commandDialogFlow.afterCount === 2 &&
           commandDialogFlow.persisted.some((command) => command.label === '转成要点' && command.scope === 'document' && command.apply === 'none') &&
@@ -2360,6 +2427,24 @@ async function runE2E({ win, cli, paths }) {
           commandDialogFlow.cardIds.length >= 11 &&
           commandDialogFlow.closed === true,
         commandDialogFlow && { persisted: commandDialogFlow.persisted, cardTitles: commandDialogFlow.cardTitles.slice(0, 3) }
+      )
+
+      // AI 指令子页截图（供 docs 与 README 使用）
+      await run(
+        'ai-commands-shot-open',
+        `document.getElementById('ai-commands-open').click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         document.getElementById('toasts').replaceChildren();
+         return true`
+      )
+      await delay(200)
+      await shot('27-settings-commands')
+      await run(
+        'ai-commands-shot-close',
+        `const close = document.getElementById('settings-close');
+         if (close && !document.getElementById('settings').hidden) close.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         return true`
       )
 
       // 清理：移除测试用自定义指令，避免影响后续截图与断言；文档已通过 Ctrl+Z 恢复原文
@@ -2514,9 +2599,12 @@ async function runE2E({ win, cli, paths }) {
          const redoBtn = layer ? layer.querySelector('[data-review-action="redo"]') : null;
          const titleBefore = layer ? ((layer.querySelector('.ai-review-title') || {}).textContent || '') : '';
          if (redoBtn) redoBtn.click();
+         // 点击后 ai-agent 会同步渲染 loading 态；先立即采样一次，避免 mock 响应过快导致轮询错过
+         const layerRightAfterClick = document.getElementById('ai-review-layer');
+         const titleRightAfterClick = (layerRightAfterClick && layerRightAfterClick.querySelector('.ai-review-title') || {}).textContent || '';
+         let sawLoading = /正在生成/.test(titleRightAfterClick);
          // 重做期间回到 loading 态，然后重新就绪
          const redoStarted = Date.now();
-         let sawLoading = false;
          let readyAgain = false;
          while (Date.now() - redoStarted < 15000) {
            await new Promise((resolve) => setTimeout(resolve, 120));
@@ -2671,18 +2759,46 @@ async function runE2E({ win, cli, paths }) {
       await run(
         'ai-shot-settings',
         `await window.__qm.setTheme('light');
-         document.getElementById('ai-settings-open').click();
-         await new Promise((resolve) => setTimeout(resolve, 300));
+         const panel = document.getElementById('ai-panel');
+         if (panel && !panel.hidden) document.getElementById('ai-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         document.getElementById('settings-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const nav = document.querySelector('#settings .settings-nav-item[data-settings-nav="ai"]');
+         if (nav) nav.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
          document.getElementById('toasts').replaceChildren();
          return true`
       )
       await delay(250)
-      await shot('24-ai-settings')
+      await shot('24-settings-ai')
+      await run(
+        'settings-shot-general',
+        `const nav = document.querySelector('#settings .settings-nav-item[data-settings-nav="general"]');
+         if (nav) nav.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         document.getElementById('toasts').replaceChildren();
+         return true`
+      )
+      await delay(200)
+      await shot('25-settings-general')
+      await run(
+        'settings-shot-dark',
+        `await window.__qm.setTheme('dark');
+         const nav = document.querySelector('#settings .settings-nav-item[data-settings-nav="ai"]');
+         if (nav) nav.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         document.getElementById('toasts').replaceChildren();
+         return true`
+      )
+      await delay(200)
+      await shot('26-settings-ai-dark')
       await run(
         'ai-cleanup',
-        `const close = document.getElementById('ai-settings-close');
-         if (close && !document.getElementById('ai-settings').hidden) close.click();
+        `const close = document.getElementById('settings-close');
+         if (close && !document.getElementById('settings').hidden) close.click();
          await new Promise((resolve) => setTimeout(resolve, 200));
+         await window.__qm.setTheme('light');
          document.getElementById('ai-toggle').click();
          await new Promise((resolve) => setTimeout(resolve, 250));
          await window.api.ai.clearKey();
@@ -2734,6 +2850,558 @@ async function runE2E({ win, cli, paths }) {
        return { saved: saved && saved.theme, readback: readback && readback.theme }`
     )
     assert('设置持久化接口正常', settings && settings.saved === 'dark' && settings.readback === 'dark', settings)
+
+    // 13b. 设置页：入口 / 导航 / 控件 / 搜索 / 快捷键与关于 / 键盘与焦点 / 旧弹窗退役
+    {
+      const closedBefore = await run(
+        'settings-closed-before',
+        `return {
+          hidden: document.getElementById('settings').hidden,
+          legacySettings: !!document.getElementById('ai-settings'),
+          legacyCommands: !!document.getElementById('ai-commands'),
+        }`
+      )
+      assert(
+        '旧 AI 设置 / 指令弹窗已退役，设置页默认关闭',
+        closedBefore && closedBefore.hidden === true && closedBefore.legacySettings === false && closedBefore.legacyCommands === false,
+        closedBefore
+      )
+
+      const gearOpen = await run(
+        'settings-gear-open',
+        `const gear = document.getElementById('settings-toggle');
+         gear.click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const root = document.getElementById('settings');
+         const active = document.querySelector('#settings .settings-page.is-active');
+         return {
+           open: !!root && !root.hidden,
+           page: active ? active.dataset.settingsPage : null,
+           title: (document.getElementById('settings-title') || {}).textContent,
+           navCount: document.querySelectorAll('#settings .settings-nav-item').length,
+         }`
+      )
+      const knownTitles = { general: '通用', editor: '编辑', preview: '预览', ai: 'AI 助手', shortcuts: '快捷键', about: '关于与数据' }
+      assert(
+        '工具栏齿轮打开设置页（记忆上次分区，6 个导航项）',
+        gearOpen &&
+          gearOpen.open === true &&
+          gearOpen.navCount === 6 &&
+          Object.prototype.hasOwnProperty.call(knownTitles, gearOpen.page) &&
+          gearOpen.title === knownTitles[gearOpen.page],
+        gearOpen
+      )
+
+      const shortcutsHotkey = await run(
+        'settings-hotkey-close',
+        `window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const closed = document.getElementById('settings').hidden;
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         return { closed, reopened: !document.getElementById('settings').hidden, focusId: (document.activeElement || {}).id || '' }`
+      )
+      assert(
+        'Ctrl+, 打开 / 关闭设置页',
+        shortcutsHotkey && shortcutsHotkey.closed === true && shortcutsHotkey.reopened === true,
+        shortcutsHotkey
+      )
+
+      // 导航 + 通用控件：主题 / 默认视图 / 侧栏 / 字号
+      const generalFlow = await run(
+        'settings-general-controls',
+        `const click = (selector) => { const node = document.querySelector(selector); if (node) node.click(); return !!node; };
+         click('#settings-theme [data-theme-value="dark"]');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const darkTheme = document.getElementById('app').dataset.theme;
+         click('#settings-theme [data-theme-value="light"]');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const lightTheme = document.getElementById('app').dataset.theme;
+         const viewClicked = click('#settings-view-mode [data-view-mode="preview"]');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const viewState = window.__qm.getState().viewMode;
+         click('#settings-view-mode [data-view-mode="split"]');
+         const sidebarSwitch = document.getElementById('settings-sidebar-visible');
+         const sidebarBefore = sidebarSwitch.getAttribute('aria-checked');
+         sidebarSwitch.click();
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const sidebarAfter = sidebarSwitch.getAttribute('aria-checked');
+         sidebarSwitch.click();
+         const nav = document.querySelector('#settings .settings-nav-item[data-settings-nav="editor"]');
+         if (nav) nav.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const editorPage = document.querySelector('#settings .settings-page[data-settings-page="editor"]');
+         const editorActive = !!editorPage && !editorPage.hidden;
+         const fontInput = document.getElementById('settings-font-size');
+         const fontBefore = Number(fontInput.value);
+         const plus = document.querySelector('#settings [data-stepper="fontSize"][data-stepper-delta="1"]');
+         if (plus) plus.click();
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         const fontAfter = Number(document.getElementById('settings-font-size').value);
+         const cssSize = getComputedStyle(document.getElementById('app')).getPropertyValue('--editor-font-size').trim();
+         const minus = document.querySelector('#settings [data-stepper="fontSize"][data-stepper-delta="-1"]');
+         if (minus) minus.click();
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         return { darkTheme, lightTheme, viewClicked, viewState, sidebarBefore, sidebarAfter, editorActive, fontBefore, fontAfter, cssSize }`
+      )
+      assert(
+        '设置页通用控件：主题 / 默认视图 / 侧栏 / 字号即时生效',
+        generalFlow &&
+          generalFlow.darkTheme === 'dark' &&
+          generalFlow.lightTheme === 'light' &&
+          generalFlow.viewClicked === true &&
+          generalFlow.viewState === 'preview' &&
+          generalFlow.sidebarBefore === 'true' &&
+          generalFlow.sidebarAfter === 'false' &&
+          generalFlow.editorActive === true &&
+          generalFlow.fontAfter === generalFlow.fontBefore + 1 &&
+          generalFlow.cssSize === generalFlow.fontAfter + 'px',
+        generalFlow
+      )
+
+      // 预览样式卡片
+      const previewFlow = await run(
+        'settings-preview-style',
+        `const nav = document.querySelector('#settings .settings-nav-item[data-settings-nav="preview"]');
+         if (nav) nav.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const cards = [...document.querySelectorAll('#settings-preview-styles [data-preview-style]')];
+         const github = cards.find((card) => card.dataset.previewStyle === 'github');
+         if (github) github.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const attr = document.getElementById('app').dataset.previewStyle;
+         const active = document.querySelector('#settings-preview-styles [data-preview-style="github"]').classList.contains('is-active');
+         const codex = cards.find((card) => card.dataset.previewStyle === 'codex');
+         if (codex) codex.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         return { count: cards.length, attr, active, restored: document.getElementById('app').dataset.previewStyle }`
+      )
+      assert(
+        '设置页 7 套预览样式卡片可切换并持久化',
+        previewFlow && previewFlow.count === 7 && previewFlow.attr === 'github' && previewFlow.active === true && previewFlow.restored === 'codex',
+        previewFlow
+      )
+
+      // 搜索：过滤 → 跳转 → 高亮
+      const searchFlow = await run(
+        'settings-search',
+        `const input = document.getElementById('settings-search-input');
+         input.value = '字号';
+         input.dispatchEvent(new Event('input', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const results = [...document.querySelectorAll('#settings-search-results .settings-search-result')];
+         const labels = results.map((node) => (node.querySelector('.settings-search-label') || {}).textContent || '');
+         results[0]?.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const active = document.querySelector('#settings .settings-page.is-active');
+         const highlighted = !!document.querySelector('#settings .settings-row.is-highlight');
+         input.value = '';
+         input.dispatchEvent(new Event('input', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         return { count: results.length, labels, page: active ? active.dataset.settingsPage : null, highlighted }`
+      )
+      assert(
+        '设置页搜索可过滤并跳转到对应设置行',
+        searchFlow && searchFlow.count >= 1 && searchFlow.labels.includes('正文字号') && searchFlow.page === 'editor' && searchFlow.highlighted === true,
+        searchFlow
+      )
+
+      // 快捷键 / 关于 / 帮助菜单入口
+      const infoFlow = await run(
+        'settings-shortcuts-about',
+        `const navShortcuts = document.querySelector('#settings .settings-nav-item[data-settings-nav="shortcuts"]');
+         if (navShortcuts) navShortcuts.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const shortcutsText = document.querySelector('#settings .settings-page[data-settings-page="shortcuts"]').textContent;
+         const navAbout = document.querySelector('#settings .settings-nav-item[data-settings-nav="about"]');
+         if (navAbout) navAbout.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const about = document.querySelector('#settings .settings-page[data-settings-page="about"]');
+         const aboutText = about ? about.textContent : '';
+         const versionText = (document.getElementById('settings-about-version') || {}).textContent || '';
+         const envText = (document.getElementById('settings-about-env') || {}).textContent || '';
+         const navVersion = (document.getElementById('settings-nav-version') || {}).textContent || '';
+         return { shortcutsText, aboutText, versionText, envText, navVersion }`
+      )
+      assert(
+        '设置页快捷键与关于分区内容完整',
+        infoFlow &&
+          infoFlow.shortcutsText.includes('Ctrl+Shift+A') &&
+          infoFlow.shortcutsText.includes('打开设置') &&
+          infoFlow.aboutText.includes('MIT License') &&
+          infoFlow.versionText.includes(pkg.version) &&
+          /Electron \d/.test(infoFlow.envText) &&
+          infoFlow.navVersion.includes(pkg.version),
+        infoFlow && { versionText: infoFlow.versionText, navVersion: infoFlow.navVersion }
+      )
+
+      // Esc 关闭 + 焦点还原到齿轮
+      const focusFlow = await run(
+        'settings-focus-restore',
+        `if (!document.getElementById('settings').hidden) {
+           document.getElementById('settings-close').click();
+           await new Promise((resolve) => setTimeout(resolve, 250));
+         }
+         const gear = document.getElementById('settings-toggle');
+         gear.focus();
+         gear.click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         return { closed: document.getElementById('settings').hidden, focusId: (document.activeElement || {}).id || '' }`
+      )
+      assert(
+        'Esc 关闭设置页并把焦点还原到触发按钮',
+        focusFlow && focusFlow.closed === true && focusFlow.focusId === 'settings-toggle',
+        focusFlow
+      )
+
+      // 900×600：设置面板不横向溢出，底栏与内容区可用
+      const minBounds = win.getContentBounds()
+      win.setContentSize(900, 600)
+      await delay(400)
+      const minSettings = await run(
+        'settings-min-window',
+        `document.getElementById('settings-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const panel = document.querySelector('#settings .settings-panel');
+         const rect = panel ? panel.getBoundingClientRect() : null;
+         const scroll = document.getElementById('settings-scroll');
+         const result = {
+           panelWidth: rect ? Math.round(rect.width) : 0,
+           panelHeight: rect ? Math.round(rect.height) : 0,
+           innerWidth: window.innerWidth,
+           innerHeight: window.innerHeight,
+           contentOverflowX: scroll ? scroll.scrollWidth > scroll.clientWidth + 1 : true,
+           footerVisible: !!document.getElementById('settings-done') && document.getElementById('settings-done').getClientRects().length > 0,
+         };
+         document.getElementById('settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         return result`
+      )
+      win.setContentBounds(minBounds)
+      await delay(300)
+      assert(
+        '最小窗口 900×600 下设置面板不溢出且底栏可用',
+        minSettings &&
+          minSettings.panelWidth <= minSettings.innerWidth &&
+          minSettings.panelHeight <= minSettings.innerHeight &&
+          minSettings.contentOverflowX === false &&
+          minSettings.footerVisible === true,
+        minSettings
+      )
+    }
+
+    // 13c. P1：启动 / 编辑器 / 预览偏好 + 本机数据
+    {
+      const p1 = await run(
+        'settings-p1-preferences',
+        `const click = (selector) => { const node = document.querySelector(selector); if (node) node.click(); return !!node; };
+         const settingsRootEl = document.getElementById('settings');
+         if (settingsRootEl.hidden) document.getElementById('settings-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         click('#settings .settings-nav-item[data-settings-nav="general"]');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const restoreSwitch = document.getElementById('settings-restore-folders');
+         const restoreBefore = restoreSwitch.getAttribute('aria-checked');
+         restoreSwitch.click();
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const restoreAfter = restoreSwitch.getAttribute('aria-checked');
+         const startup = document.getElementById('settings-startup-mode');
+         startup.value = 'last-file';
+         startup.dispatchEvent(new Event('change', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const savedStartup = await window.api.saveSettings({});
+         click('#settings .settings-nav-item[data-settings-nav="editor"]');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const fontBefore = document.getElementById('app').dataset.editorFont;
+         click('#settings-editor-font [data-editor-font="system"]');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const fontAfter = document.getElementById('app').dataset.editorFont;
+         click('#settings-tab-size [data-tab-size="4"]');
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const tabSize = (await window.api.saveSettings({})).tabSize;
+         const wordWrapBefore = document.getElementById('editor').getAttribute('wrap');
+         document.getElementById('settings-word-wrap').click();
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const wordWrapAfter = document.getElementById('editor').getAttribute('wrap');
+         click('#settings .settings-nav-item[data-settings-nav="preview"]');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         document.getElementById('settings-preview-sync').click();
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         const widthSelect = document.getElementById('settings-preview-width');
+         widthSelect.value = 'wide';
+         widthSelect.dispatchEvent(new Event('change', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const previewWidth = getComputedStyle(document.getElementById('app')).getPropertyValue('--preview-max-width').trim();
+         const savedP1 = await window.api.saveSettings({});
+         click('#settings .settings-nav-item[data-settings-nav="about"]');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const dataPath = (document.getElementById('settings-userdata-path') || {}).textContent || '';
+         const recentSummary = (document.getElementById('settings-recent-summary') || {}).textContent || '';
+         return {
+           restoreBefore,
+           restoreAfter,
+           startupMode: savedStartup.startupMode,
+           restoreFolders: savedStartup.restoreFoldersOnStartup,
+           fontBefore,
+           fontAfter,
+           tabSize,
+           wordWrapBefore,
+           wordWrapAfter,
+           syncScroll: savedP1.previewSyncScroll,
+           previewWidth,
+           savedWidth: savedP1.previewWidth,
+           dataPath,
+           recentSummary,
+         }`
+      )
+      assert(
+        '设置页 P1：启动偏好（恢复文件夹 / 启动页）持久化',
+        p1 &&
+          p1.restoreBefore === 'true' &&
+          p1.restoreAfter === 'false' &&
+          p1.restoreFolders === false &&
+          p1.startupMode === 'last-file',
+        p1
+      )
+      assert(
+        '设置页 P1：编辑器字体 / Tab 宽度 / 自动换行',
+        p1 &&
+          p1.fontBefore === 'mono' &&
+          p1.fontAfter === 'system' &&
+          p1.tabSize === 4 &&
+          p1.wordWrapBefore === 'soft' &&
+          p1.wordWrapAfter === 'off',
+        p1
+      )
+      assert(
+        '设置页 P1：预览同步滚动与内容宽度',
+        p1 && p1.syncScroll === false && p1.savedWidth === 'wide' && p1.previewWidth === '820px',
+        p1
+      )
+      assert(
+        '设置页 P1：数据目录与最近记录展示',
+        p1 && /AppData|MoDex/i.test(p1.dataPath) && p1.recentSummary.includes('文件夹'),
+        p1
+      )
+
+      // Tab 宽度实际生效（4 空格）并可通过撤销恢复文档
+      const tabBehavior = await run(
+        'settings-tab-behavior',
+        `if (!document.getElementById('settings').hidden) {
+           document.getElementById('settings-close').click();
+           await new Promise((resolve) => setTimeout(resolve, 250));
+         }
+         const editor = document.getElementById('editor');
+         const before = editor.value;
+         editor.focus();
+         editor.setSelectionRange(0, 0);
+         editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 180));
+         const after = editor.value;
+         const added = after.length - before.length;
+         const fourSpaces = after.startsWith('    ');
+         document.execCommand('undo');
+         await new Promise((resolve) => setTimeout(resolve, 180));
+         return { added, fourSpaces, restored: editor.value === before }`
+      )
+      assert(
+        'Tab 宽度 4 空格生效且可撤销',
+        tabBehavior && tabBehavior.added === 4 && tabBehavior.fourSpaces === true && tabBehavior.restored === true,
+        tabBehavior
+      )
+
+      // 清空最近打开记录
+      const recentClear = await run(
+        'settings-recent-clear',
+        `const settingsRootEl = document.getElementById('settings');
+         if (settingsRootEl.hidden) document.getElementById('settings-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const nav = document.querySelector('#settings .settings-nav-item[data-settings-nav="about"]');
+         if (nav) nav.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         document.getElementById('settings-clear-recent').click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const bootstrap = await window.api.bootstrap();
+         const summary = (document.getElementById('settings-recent-summary') || {}).textContent || '';
+         return { recentFiles: bootstrap.recentFiles.length, recentFolders: bootstrap.recentFolders.length, summary }`
+      )
+      assert(
+        '设置页「清空最近打开记录」生效',
+        recentClear &&
+          recentClear.recentFiles === 0 &&
+          recentClear.recentFolders === 0 &&
+          recentClear.summary.includes('0 个文件'),
+        recentClear
+      )
+    }
+
+    // 13d. P2：快捷键自定义 / 冲突检测 / 恢复默认
+    {
+      const shortcutFlow = await run(
+        'settings-shortcuts-custom',
+        `const click = (selector) => { const node = document.querySelector(selector); if (node) node.click(); return !!node; };
+         const settingsRootEl = document.getElementById('settings');
+         if (settingsRootEl.hidden) document.getElementById('settings-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         click('#settings .settings-nav-item[data-settings-nav="shortcuts"]');
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         document.querySelector('[data-shortcut-record="view:theme-toggle"]').click();
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', code: 'KeyY', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 550));
+         const saved = await window.api.saveSettings({});
+         const comboText = (document.querySelector('[data-shortcut-id="view:theme-toggle"] kbd') || {}).textContent || '';
+         document.querySelector('[data-shortcut-record="file:new"]').click();
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const conflictText = (document.getElementById('settings-shortcuts-status') || {}).textContent || '';
+         const savedAfterConflict = await window.api.saveSettings({});
+         document.getElementById('settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         await window.__qm.setTheme('light');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const themeBefore = document.getElementById('app').dataset.theme;
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const themeAfterOld = document.getElementById('app').dataset.theme;
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', code: 'KeyY', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const themeAfterNew = document.getElementById('app').dataset.theme;
+         return {
+           shortcuts: saved.shortcuts,
+           comboText,
+           conflictText,
+           fileNewKept: !(savedAfterConflict.shortcuts && savedAfterConflict.shortcuts['file:new']),
+           themeBefore,
+           themeAfterOld,
+           themeAfterNew,
+         }`
+      )
+      assert(
+        '自定义快捷键：录制后旧键失效、新键生效',
+        shortcutFlow &&
+          shortcutFlow.shortcuts &&
+          shortcutFlow.shortcuts['view:theme-toggle'] === 'Ctrl+Shift+Y' &&
+          shortcutFlow.comboText.includes('Ctrl+Shift+Y') &&
+          shortcutFlow.themeBefore === 'light' &&
+          shortcutFlow.themeAfterOld === 'light' &&
+          shortcutFlow.themeAfterNew === 'dark',
+        shortcutFlow
+      )
+      assert(
+        '自定义快捷键：冲突组合被拒绝并给出提示',
+        shortcutFlow &&
+          shortcutFlow.conflictText.includes('冲突') &&
+          shortcutFlow.fileNewKept === true &&
+          (!shortcutFlow.shortcuts || !shortcutFlow.shortcuts['file:new']),
+        shortcutFlow && { conflictText: shortcutFlow.conflictText }
+      )
+
+      const shortcutReset = await run(
+        'settings-shortcuts-reset',
+        `const settingsRootEl = document.getElementById('settings');
+         if (settingsRootEl.hidden) document.getElementById('settings-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const nav = document.querySelector('#settings .settings-nav-item[data-settings-nav="shortcuts"]');
+         if (nav) nav.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         document.getElementById('settings-shortcuts-reset-all').click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const saved = await window.api.saveSettings({});
+         document.getElementById('settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         await window.__qm.setTheme('light');
+         return { shortcuts: saved.shortcuts }`
+      )
+      assert(
+        '快捷键「全部恢复默认」生效',
+        shortcutReset && shortcutReset.shortcuts && Object.keys(shortcutReset.shortcuts).length === 0,
+        shortcutReset
+      )
+    }
+
+    // 13e. P2：设置备份导出 / 导入
+    {
+      const backupFlow = await run(
+        'settings-backup',
+        `const click = (selector) => { const node = document.querySelector(selector); if (node) node.click(); return !!node; };
+         const settingsRootEl = document.getElementById('settings');
+         if (settingsRootEl.hidden) document.getElementById('settings-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         click('#settings .settings-nav-item[data-settings-nav="about"]');
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         document.getElementById('settings-export-backup').click();
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const exportStatus = (document.getElementById('settings-backup-status') || {}).textContent || '';
+         const backupJson = JSON.stringify({
+           version: 1,
+           settings: { theme: 'dark', fontSize: 17, editorFont: 'system', shortcuts: { 'view:theme-toggle': 'Ctrl+Shift+Y' } },
+           aiCustomCommands: [],
+         });
+         try {
+           Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => backupJson } });
+         } catch (error) {
+           window.__backupStubError = String(error && error.message ? error.message : error);
+         }
+         document.getElementById('settings-import-paste').click();
+         await new Promise((resolve) => setTimeout(resolve, 1100));
+         const saved = await window.api.saveSettings({});
+         const importStatus = (document.getElementById('settings-backup-status') || {}).textContent || '';
+         document.getElementById('settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         return {
+           exportStatus,
+           importStatus,
+           stubError: window.__backupStubError || '',
+           theme: saved.theme,
+           fontSize: saved.fontSize,
+           editorFont: saved.editorFont,
+           shortcut: saved.shortcuts && saved.shortcuts['view:theme-toggle'],
+           appTheme: document.getElementById('app').dataset.theme,
+         }`
+      )
+      assert(
+        '设置备份：导出 JSON 与从剪贴板导入均成功',
+        backupFlow &&
+          backupFlow.exportStatus.includes('已复制') &&
+          backupFlow.importStatus.includes('已导入') &&
+          backupFlow.theme === 'dark' &&
+          backupFlow.fontSize === 17 &&
+          backupFlow.editorFont === 'system' &&
+          backupFlow.shortcut === 'Ctrl+Shift+Y' &&
+          backupFlow.appTheme === 'dark',
+        backupFlow
+      )
+
+      // 恢复默认外观，避免影响后续用例
+      await run(
+        'settings-backup-restore',
+        `const settingsRootEl = document.getElementById('settings');
+         if (settingsRootEl.hidden) document.getElementById('settings-toggle').click();
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const click = (selector) => { const node = document.querySelector(selector); if (node) node.click(); return !!node; };
+         click('#settings .settings-nav-item[data-settings-nav="general"]');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         click('#settings [data-settings-reset="general"]');
+         click('#settings .settings-nav-item[data-settings-nav="editor"]');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         click('#settings [data-settings-reset="editor"]');
+         click('#settings .settings-nav-item[data-settings-nav="preview"]');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         click('#settings [data-settings-reset="preview"]');
+         click('#settings .settings-nav-item[data-settings-nav="shortcuts"]');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         click('#settings-shortcuts-reset-all');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         document.getElementById('settings-close').click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         await window.__qm.setTheme('light');
+         return true`
+      )
+    }
 
     // 14. 父目录重命名后，已打开文档的路径必须跟着迁移
     //     回归点：onRenamed 只做「精确相等」比较，父目录改名时文档仍指向旧路径，

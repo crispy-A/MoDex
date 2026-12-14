@@ -2,8 +2,9 @@
  * MoDex · AI 写作助手面板（渲染层 v1）
  *
  * 职责：面板三态（closed / open / rail）、模型菜单、历史会话、流式消息渲染、
- * 快捷提问、上下文开关、设置弹窗（API Key / 模型 / 连接测试）、
- * AI 指令（内置 + 自定义、/ 命令菜单、指令管理）、回答写回文档（插入 / 追加 / 替换选区）。
+ * 快捷提问、上下文开关、AI 指令（内置 + 自定义、/ 命令菜单）、回答写回文档（插入 / 追加 / 替换选区）。
+ * AI 设置（API Key / 模型 / 连接测试 / 指令管理）由设置页 settings.js 统一承载，
+ * 本模块只通过 deps.openSettings(page) 请求打开对应分区。
  *
  * 安全边界：本模块绝不接触 API Key 明文；所有网络与密钥存储都在主进程，
  * 通过 window.api.ai.* 的 IPC 白名单交互（preload 由主进程侧提供）。
@@ -18,28 +19,17 @@ import { createAiAgent } from './ai-agent.js'
 import {
   BUILTIN_COMMANDS,
   COMMAND_APPLIES,
-  COMMAND_LABEL_MAX,
-  COMMAND_PROMPT_MAX,
   COMMAND_SCOPES,
-  MAX_CUSTOM_COMMANDS,
   buildCommandPrompt,
   commandAvailability,
   findCommand,
   mergeCommands,
-  mergeImported,
-  parseCommandsImport,
   sanitizeCustomCommands,
-  serializeCommands,
 } from './ai-commands.js'
 import {
-  CONTEXT_WINDOW_IDS as CONTEXT_WINDOW_OPTIONS,
-  OUTPUT_TOKEN_PRESETS as MAX_OUTPUT_TOKEN_OPTIONS,
-  REASONING_EFFORTS as REASONING_EFFORT_OPTIONS,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_OUTPUT_TOKENS,
   DEFAULT_REASONING_EFFORT,
-  MIN_OUTPUT_TOKENS,
-  MAX_OUTPUT_TOKENS,
 } from './ai-options.js'
 
 const FALLBACK_MODELS = [
@@ -110,20 +100,6 @@ function formatDuration(ms) {
   return `${Math.round(value / 60000)}m`
 }
 
-/** 最大输出 token：取整并夹到契约范围，非数字回落默认值 8192 */
-function clampOutputTokens(value) {
-  const tokens = Math.round(Number(value))
-  if (!Number.isFinite(tokens)) return DEFAULT_MAX_OUTPUT_TOKENS
-  return clamp(tokens, MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS)
-}
-
-/** 把数值映射到 select 的既有档位：回落到不超过该值的最大档位（低于最小档位时取最小档位） */
-function snapOutputTokens(value) {
-  const tokens = clampOutputTokens(value)
-  const matched = MAX_OUTPUT_TOKEN_OPTIONS.filter((option) => option <= tokens)
-  return matched.length ? matched[matched.length - 1] : MAX_OUTPUT_TOKEN_OPTIONS[0]
-}
-
 function humanError(error) {
   if (!error) return { code: 'UNKNOWN', message: '请求失败，请重试', retryable: true }
   if (typeof error === 'string') return { code: 'UNKNOWN', message: error, retryable: true }
@@ -190,18 +166,6 @@ export function initAiPanel(deps = {}) {
   const contextToggle = $('#ai-context-toggle')
   const contextLabel = $('#ai-context-label')
   const contextMeta = $('#ai-context-meta')
-  const settingsOverlay = $('#ai-settings')
-  const keyInput = $('#ai-key-input')
-  const keySave = $('#ai-key-save')
-  const keyClear = $('#ai-key-clear')
-  const modelSelect = $('#ai-model-select')
-  const contextWindowSelect = $('#ai-context-window')
-  const maxOutputSelect = $('#ai-max-output')
-  const reasoningEffortSelect = $('#ai-reasoning-effort')
-  const testConnectionBtn = $('#ai-test-connection')
-  const connectionStatusEl = $('#ai-connection-status')
-  const settingsStatusEl = $('#ai-settings-status')
-  const settingsClose = $('#ai-settings-close')
   const sessionMini = $('#ai-session-list-mini')
   const welcomeStatus = $('#ai-welcome-status')
   const railMark = $('.ai-rail-mark')
@@ -209,15 +173,10 @@ export function initAiPanel(deps = {}) {
   const commandListEl = $('#ai-command-list')
   const commandMenuEl = $('#ai-command-menu')
   const commandsOpenBtn = $('#ai-commands-open')
-  const commandsOverlay = $('#ai-commands')
-  const commandsBody = $('#ai-commands-body')
-  const commandsClose = $('#ai-commands-close')
 
   let aiAvailable = Boolean(aiApi)
   let models = FALLBACK_MODELS.slice()
   let hasKey = false
-  let maskedKey = ''
-  let providerName = 'DeepSeek'
   let defaultModelId = DEFAULT_MODEL
   let mode = 'closed'
   let viewportObserver = null
@@ -229,8 +188,6 @@ export function initAiPanel(deps = {}) {
   let unsubscribeEvent = null
   let modelMenuOpen = false
   let historyOpen = false
-  let clearConfirmTimer = null
-  let clearConfirming = false
   let pendingNewChat = false
   let pendingRestoreId = null
   let lastUsageText = ''
@@ -273,24 +230,6 @@ export function initAiPanel(deps = {}) {
     if (!messagesEl) return
     if (!force && !isScrollNearBottom()) return
     messagesEl.scrollTop = messagesEl.scrollHeight
-  }
-
-  function setSettingsStatus(message, state = 'info') {
-    if (!settingsStatusEl) return
-    settingsStatusEl.textContent = message || ''
-    settingsStatusEl.hidden = !message
-    if (state === 'success' || state === 'error') settingsStatusEl.dataset.state = state
-    else delete settingsStatusEl.dataset.state
-  }
-
-  function setConnectionStatus(message, state = 'idle') {
-    if (!connectionStatusEl) return
-    connectionStatusEl.textContent = message || '未测试'
-    if (state === 'testing' || state === 'success' || state === 'error') {
-      connectionStatusEl.dataset.state = state
-    } else {
-      delete connectionStatusEl.dataset.state
-    }
   }
 
   function setUsageHint(text) {
@@ -383,7 +322,6 @@ export function initAiPanel(deps = {}) {
   function collapseToRail() {
     setMode('rail', { focus: false })
   }
-
   function focusComposer() {
     if (!composer) return
     try {
@@ -681,7 +619,7 @@ export function initAiPanel(deps = {}) {
     const availability = commandAvailabilityFor(command)
     if (!availability.ok) {
       showToast(availability.reason, 'info')
-      if (!hasKey && aiAvailable) openSettings()
+      if (!hasKey && aiAvailable) deps.openSettings?.('ai')
       return false
     }
     if (activeRequest || aiAgent.isActive()) {
@@ -780,7 +718,7 @@ export function initAiPanel(deps = {}) {
     )
     manageBtn.addEventListener('click', () => {
       closeCommandMenu()
-      openCommandsDialog()
+      deps.openSettings?.('ai-commands')
     })
     manage.append(manageBtn)
     commandMenuEl.append(manage)
@@ -823,219 +761,6 @@ export function initAiPanel(deps = {}) {
     openCommandMenu(match[1])
   }
 
-  // -------------------------------------------------------------------------
-  // 指令管理弹窗（增删改 / 导入导出）
-  // -------------------------------------------------------------------------
-
-  function customCommands() {
-    return sanitizeCustomCommands(currentSettings().aiCustomCommands)
-  }
-
-  function persistCustomCommands(list) {
-    const cleaned = sanitizeCustomCommands(list)
-    deps.persistSettings?.({ aiCustomCommands: cleaned })
-    reloadCommands()
-    renderCommandCards()
-    return cleaned
-  }
-
-  function openCommandsDialog() {
-    if (!commandsOverlay) return
-    closeModelMenu()
-    closeHistory()
-    closeCommandMenu()
-    commandsOverlay.hidden = false
-    renderCommandsDialog()
-    const label = commandsOverlay.querySelector('#ai-cmd-label')
-    if (label) {
-      try {
-        label.focus({ preventScroll: true })
-      } catch {
-        label.focus()
-      }
-    }
-  }
-
-  function closeCommandsDialog() {
-    if (!commandsOverlay) return
-    commandsOverlay.hidden = true
-    const status = commandsOverlay.querySelector('#ai-commands-status')
-    if (status) {
-      status.hidden = true
-      status.textContent = ''
-    }
-  }
-
-  function setCommandsStatus(message, state = 'info') {
-    const status = commandsOverlay?.querySelector('#ai-commands-status')
-    if (!status) return
-    status.textContent = message || ''
-    status.hidden = !message
-    status.dataset.state = state
-  }
-
-  function readCommandForm() {
-    if (!commandsOverlay) return null
-    const label = commandsOverlay.querySelector('#ai-cmd-label')?.value.trim() || ''
-    const prompt = commandsOverlay.querySelector('#ai-cmd-prompt')?.value.trim() || ''
-    const scope = commandsOverlay.querySelector('#ai-cmd-scope')?.value || 'none'
-    const apply = commandsOverlay.querySelector('#ai-cmd-apply')?.value || 'none'
-    const id = commandsOverlay.querySelector('#ai-cmd-id')?.value || ''
-    return { id, label, prompt, scope, apply }
-  }
-
-  function fillCommandForm(command = null) {
-    if (!commandsOverlay) return
-    const set = (selector, value) => {
-      const node = commandsOverlay.querySelector(selector)
-      if (node) node.value = value
-    }
-    set('#ai-cmd-id', command?.id || '')
-    set('#ai-cmd-label', command?.label || '')
-    set('#ai-cmd-prompt', command?.prompt || '')
-    set('#ai-cmd-scope', COMMAND_SCOPES.includes(command?.scope) ? command.scope : 'selection')
-    set('#ai-cmd-apply', COMMAND_APPLIES.includes(command?.apply) ? command.apply : 'replace')
-  }
-
-  function renderCommandsDialog() {
-    if (!commandsBody) return
-    commandsBody.replaceChildren()
-    const list = customCommands()
-    if (!list.length) {
-      commandsBody.append(
-        el('p', { className: 'ai-commands-empty', text: '还没有自定义指令。在下方填写并「添加指令」，或导入 JSON。' })
-      )
-    }
-    for (const command of list) {
-      const row = el('div', { className: 'ai-cmd-item', dataset: { aiCustomCommand: command.id } })
-      const main = el('div', { className: 'ai-cmd-item-main' })
-      main.append(
-        el('span', { className: 'ai-cmd-item-title', text: command.label }),
-        el('span', {
-          className: 'ai-cmd-item-meta',
-          text: `${COMMAND_SCOPE_HINT[command.scope]} · ${COMMAND_APPLY_LABEL[command.apply]} · ${command.id}`,
-        }),
-        el('span', { className: 'ai-cmd-item-prompt', text: command.prompt })
-      )
-      const actions = el('div', { className: 'ai-cmd-item-actions' })
-      const editBtn = el('button', { type: 'button', className: 'ai-btn ai-btn-ghost', dataset: { cmdEdit: command.id }, text: '编辑' })
-      const deleteBtn = el('button', { type: 'button', className: 'ai-btn ai-btn-danger', dataset: { cmdDelete: command.id }, text: '删除' })
-      editBtn.addEventListener('click', () => {
-        fillCommandForm(command)
-        setCommandsStatus(`正在编辑「${command.label}」，修改后点「保存指令」`, 'info')
-      })
-      deleteBtn.addEventListener('click', () => {
-        persistCustomCommands(customCommands().filter((item) => item.id !== command.id))
-        renderCommandsDialog()
-        setCommandsStatus(`已删除「${command.label}」`, 'success')
-        showToast('已删除指令', 'success')
-      })
-      actions.append(editBtn, deleteBtn)
-      row.append(main, actions)
-      commandsBody.append(row)
-    }
-    if (list.length >= MAX_CUSTOM_COMMANDS) {
-      commandsBody.append(el('p', { className: 'ai-field-hint', text: `已达上限 ${MAX_CUSTOM_COMMANDS} 条，删除后才能继续添加。` }))
-    }
-    fillCommandForm(null)
-  }
-
-  function saveCommandFromForm() {
-    const form = readCommandForm()
-    if (!form) return
-    const label = form.label.slice(0, COMMAND_LABEL_MAX).trim()
-    const prompt = form.prompt.slice(0, COMMAND_PROMPT_MAX).trim()
-    if (!label) {
-      setCommandsStatus('名称不能为空', 'error')
-      return
-    }
-    if (!prompt) {
-      setCommandsStatus('提示词不能为空', 'error')
-      return
-    }
-    if (!COMMAND_SCOPES.includes(form.scope) || !COMMAND_APPLIES.includes(form.apply)) {
-      setCommandsStatus('作用域或回答去向不合法', 'error')
-      return
-    }
-    const list = customCommands()
-    let id = form.id.trim()
-    const editing = Boolean(id && list.some((item) => item.id === id))
-    if (!editing) {
-      // 新增：用 label 派生一个合法 id（非法字符替换为 -，冲突时追加序号）
-      id = label
-        .trim()
-        .replace(/[^A-Za-z0-9_-]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40)
-      if (!id || /^[0-9-]+$/.test(id)) id = `cmd-${Date.now().toString(36)}`
-      if (id.startsWith('builtin:')) id = `x-${id}`
-      let unique = id
-      let counter = 2
-      while (list.some((item) => item.id === unique)) {
-        unique = `${id}-${counter}`
-        counter += 1
-      }
-      id = unique.slice(0, 40)
-      if (list.length >= MAX_CUSTOM_COMMANDS) {
-        setCommandsStatus(`自定义指令已达上限 ${MAX_CUSTOM_COMMANDS} 条`, 'error')
-        return
-      }
-      list.push({ id, label, prompt, scope: form.scope, apply: form.apply })
-    } else {
-      const index = list.findIndex((item) => item.id === id)
-      list[index] = { ...list[index], label, prompt, scope: form.scope, apply: form.apply }
-    }
-    const cleaned = persistCustomCommands(list)
-    renderCommandsDialog()
-    setCommandsStatus(editing ? `已保存「${label}」` : `已添加「${label}」`, 'success')
-    showToast(editing ? '已保存指令' : '已添加指令', 'success')
-  }
-
-  function exportCommands() {
-    const text = serializeCommands(customCommands())
-    void copyText(text).then((ok) => {
-      if (ok) {
-        setCommandsStatus(`已复制 ${customCommands().length} 条指令的 JSON，可粘贴到文件保存`, 'success')
-        showToast('指令 JSON 已复制到剪贴板', 'success')
-      } else {
-        setCommandsStatus('复制失败', 'error')
-      }
-    })
-  }
-
-  function importCommandsFromText(text) {
-    const result = parseCommandsImport(text)
-    if (!result.ok) {
-      setCommandsStatus(`导入失败：${result.error}`, 'error')
-      return
-    }
-    if (!result.commands.length) {
-      setCommandsStatus('导入内容里没有合法指令', 'error')
-      return
-    }
-    const merged = mergeImported(customCommands(), result.commands)
-    persistCustomCommands(merged)
-    renderCommandsDialog()
-    const note = result.skipped > 0 ? `，跳过 ${result.skipped} 条非法项` : ''
-    setCommandsStatus(`已导入 ${result.commands.length} 条指令${note}`, 'success')
-    showToast('指令已导入', 'success')
-  }
-
-  function openImportCommands() {
-    if (!commandsOverlay) return
-    const input = commandsOverlay.querySelector('#ai-cmd-import-file')
-    if (!input) return
-    if (typeof input.showPicker === 'function') {
-      try {
-        input.showPicker()
-        return
-      } catch {
-        /* 用户取消或环境不支持，退回 click() */
-      }
-    }
-    input.click()
-  }
-
   function updateWelcomeStatus() {
     if (!welcomeStatus) return
     welcomeStatus.replaceChildren()
@@ -1054,7 +779,7 @@ export function initAiPanel(deps = {}) {
     welcomeStatus.append(document.createTextNode(message))
     if (showConfig) {
       const button = el('button', { type: 'button', text: '配置 AI 设置' })
-      button.addEventListener('click', () => openSettings())
+      button.addEventListener('click', () => deps.openSettings?.('ai'))
       welcomeStatus.append(button)
     }
   }
@@ -1129,7 +854,7 @@ export function initAiPanel(deps = {}) {
     )
     settingsButton.addEventListener('click', () => {
       closeModelMenu()
-      openSettings()
+      deps.openSettings?.('ai')
     })
     settingsRow.append(settingsButton)
     modelMenu.append(settingsRow)
@@ -1140,33 +865,6 @@ export function initAiPanel(deps = {}) {
     if (modelButton) modelButton.title = `${findModel(currentModel()).label} · 切换模型`
   }
 
-  function renderModelSelect() {
-    if (!modelSelect) return
-    modelSelect.replaceChildren()
-    for (const model of models) {
-      modelSelect.append(el('option', { value: model.id, text: model.label || model.id }))
-    }
-    modelSelect.value = currentModel()
-  }
-
-  /** 按当前设置回填「上下文窗口 / 最大输出 token / 思考等级」，非法或缺失值回落默认 */
-  function applyGenerationControls() {
-    const settings = currentSettings()
-    if (contextWindowSelect) {
-      contextWindowSelect.value = CONTEXT_WINDOW_OPTIONS.includes(settings.aiContextWindow)
-        ? settings.aiContextWindow
-        : DEFAULT_CONTEXT_WINDOW
-    }
-    if (maxOutputSelect) {
-      maxOutputSelect.value = String(snapOutputTokens(settings.aiMaxOutputTokens))
-    }
-    if (reasoningEffortSelect) {
-      reasoningEffortSelect.value = REASONING_EFFORT_OPTIONS.includes(settings.aiReasoningEffort)
-        ? settings.aiReasoningEffort
-        : DEFAULT_REASONING_EFFORT
-    }
-  }
-
   function selectModel(modelId, { persist = true } = {}) {
     if (!models.some((model) => model.id === modelId)) return
     const settings = currentSettings()
@@ -1175,7 +873,6 @@ export function initAiPanel(deps = {}) {
     if (persist) deps.persistSettings?.({ aiModel: modelId })
     updateModelLabel()
     renderModelMenu()
-    renderModelSelect()
   }
 
   function toggleModelMenu() {
@@ -1796,7 +1493,7 @@ export function initAiPanel(deps = {}) {
     }
     if (!hasKey) {
       showToast('请先在 AI 设置中配置 API Key', 'error')
-      openSettings()
+      deps.openSettings?.('ai')
       return
     }
 
@@ -2138,162 +1835,14 @@ export function initAiPanel(deps = {}) {
   // 设置弹窗
   // -------------------------------------------------------------------------
 
-  function updateKeyUi() {
-    if (keyClear) keyClear.hidden = !hasKey
-    if (keyInput) {
-      keyInput.value = ''
-      keyInput.placeholder = hasKey ? maskedKey || '已配置 API Key' : '尚未配置 API Key'
-    }
-    if (testConnectionBtn) testConnectionBtn.disabled = !aiAvailable
-    refreshContext()
-    updateWelcomeStatus()
-  }
-
-  /** 复位「清除密钥」的二次确认状态（弹窗开关与真正清除后都要调用） */
-  function resetClearConfirm() {
-    clearConfirming = false
-    if (clearConfirmTimer) {
-      clearTimeout(clearConfirmTimer)
-      clearConfirmTimer = null
-    }
-    if (keyClear) keyClear.textContent = '清除密钥'
-  }
-
-  function openSettings() {
-    if (!settingsOverlay) return
-    closeModelMenu()
-    closeHistory()
-    // 重开设置时必须复位二次确认，否则残留的「再次点击确认」会让一次点击就清掉密钥
-    resetClearConfirm()
-    settingsOverlay.hidden = false
-    updateKeyUi()
-    renderModelSelect()
-    applyGenerationControls()
-    setConnectionStatus('未测试')
-    setSettingsStatus('')
-    if (keyInput) {
-      keyInput.value = ''
-      try {
-        keyInput.focus({ preventScroll: true })
-      } catch {
-        keyInput.focus()
-      }
-    }
-  }
-
-  function closeSettings() {
-    if (!settingsOverlay) return
-    settingsOverlay.hidden = true
-    setSettingsStatus('')
-    if (keySave) keySave.disabled = false
-    resetClearConfirm()
-  }
-
-  async function saveKeyAndVerify() {
-    if (!aiApi) {
-      setSettingsStatus('AI 功能未就绪', 'error')
-      return
-    }
-    const raw = String(keyInput?.value || '').trim()
-    if (!raw && !hasKey) {
-      setSettingsStatus('请先输入 API Key', 'error')
-      return
-    }
-    if (keySave) {
-      keySave.disabled = true
-      keySave.textContent = '验证中…'
-    }
-    setSettingsStatus('')
-    try {
-      if (raw) {
-        if (typeof aiApi.setKey !== 'function') throw new Error('当前版本不支持保存密钥')
-        const result = await aiApi.setKey(raw)
-        if (!result || result.ok === false) throw new Error(result?.error?.message || result?.error || '保存失败')
-        hasKey = Boolean(result.hasKey ?? true)
-        maskedKey = result.maskedKey || maskedKey
-        if (keyInput) keyInput.value = ''
-        updateKeyUi()
-      }
-      const test = await testConnection({ silent: true })
-      if (!test) throw new Error('连接测试未通过')
-      setConnectionStatus(test.message, 'success')
-      showToast('AI 已就绪', 'success')
-      closeSettings()
-    } catch (error) {
-      const message = error?.message || String(error) || '保存或验证失败'
-      setConnectionStatus(message, 'error')
-      setSettingsStatus(message, 'error')
-    } finally {
-      if (keySave) {
-        keySave.disabled = false
-        keySave.textContent = '保存并验证'
-      }
-    }
-  }
-
-  async function testConnection({ silent = false } = {}) {
-    if (!aiApi || typeof aiApi.testConnection !== 'function') {
-      const message = '当前版本不支持连接测试'
-      setConnectionStatus(message, 'error')
-      return null
-    }
-    if (!hasKey && !(keyInput && keyInput.value.trim())) {
-      const message = '请先配置 API Key'
-      setConnectionStatus(message, 'error')
-      if (!silent) setSettingsStatus(message, 'error')
-      return null
-    }
-    setConnectionStatus('测试中…', 'testing')
-    if (testConnectionBtn) testConnectionBtn.disabled = true
-    try {
-      const result = await aiApi.testConnection()
-      if (!result || result.ok === false) {
-        throw new Error(result?.error?.message || result?.error || '连接失败')
-      }
-      const latency = Number(result.latencyMs) || 0
-      const message = latency ? `连接成功 · ${latency}ms` : '连接成功'
-      setConnectionStatus(message, 'success')
-      return { ok: true, message, latencyMs: latency }
-    } catch (error) {
-      const message = error?.message || '连接失败'
-      setConnectionStatus(message, 'error')
-      if (!silent) setSettingsStatus(message, 'error')
-      return null
-    } finally {
-      if (testConnectionBtn) testConnectionBtn.disabled = false
-    }
-  }
-
-  async function clearKey() {
-    if (!aiApi || typeof aiApi.clearKey !== 'function') return
-    if (!clearConfirming) {
-      clearConfirming = true
-      if (keyClear) keyClear.textContent = '再次点击确认'
-      if (clearConfirmTimer) clearTimeout(clearConfirmTimer)
-      clearConfirmTimer = setTimeout(() => resetClearConfirm(), 3000)
-      return
-    }
-    resetClearConfirm()
-    try {
-      await aiApi.clearKey()
-      hasKey = false
-      maskedKey = ''
-      updateKeyUi()
-      setConnectionStatus('未测试')
-      setSettingsStatus('已清除本机保存的 API Key', 'success')
-    } catch (error) {
-      setSettingsStatus(`清除失败：${error?.message || error}`, 'error')
-    }
-  }
-
   // -------------------------------------------------------------------------
   // 初始化
   // -------------------------------------------------------------------------
 
   function bindEvents() {
     toggleBtn?.addEventListener('click', () => togglePanel())
-    $('#ai-expand')?.addEventListener('click', () => openPanel())
     $('#ai-collapse')?.addEventListener('click', () => collapseToRail())
+    $('#ai-rail-mark')?.addEventListener('click', () => openPanel())
     $('#ai-new-chat')?.addEventListener('click', () => newChat())
     $('#ai-rail-new-chat')?.addEventListener('click', () => {
       setMode('open', { focus: false })
@@ -2305,8 +1854,7 @@ export function initAiPanel(deps = {}) {
       openHistory()
     })
     modelButton?.addEventListener('click', () => toggleModelMenu())
-    $('#ai-settings-open')?.addEventListener('click', () => openSettings())
-    settingsClose?.addEventListener('click', () => closeSettings())
+    $('#ai-settings-open')?.addEventListener('click', () => deps.openSettings?.('ai'))
     sendBtn?.addEventListener('click', () => {
       if (activeRequest) return
       void sendMessage(composer?.value || '')
@@ -2317,42 +1865,6 @@ export function initAiPanel(deps = {}) {
     selectionActionBtn?.addEventListener('click', () => addSelectionToComposer())
     // mousedown 不抢焦点：保住编辑器 / 预览区的选区，点击后才能读到选中文字
     selectionActionBtn?.addEventListener('mousedown', (event) => event.preventDefault())
-    $('#ai-settings')?.addEventListener('click', (event) => {
-      if (event.target === settingsOverlay) closeSettings()
-    })
-    keySave?.addEventListener('click', () => saveKeyAndVerify())
-    keyClear?.addEventListener('click', () => clearKey())
-    testConnectionBtn?.addEventListener('click', () => void testConnection())
-    modelSelect?.addEventListener('change', () => {
-      selectModel(modelSelect.value)
-    })
-    contextWindowSelect?.addEventListener('change', () => {
-      const value = CONTEXT_WINDOW_OPTIONS.includes(contextWindowSelect.value)
-        ? contextWindowSelect.value
-        : DEFAULT_CONTEXT_WINDOW
-      contextWindowSelect.value = value
-      deps.persistSettings?.({ aiContextWindow: value })
-    })
-    maxOutputSelect?.addEventListener('change', () => {
-      const value = clampOutputTokens(maxOutputSelect.value)
-      maxOutputSelect.value = String(value)
-      deps.persistSettings?.({ aiMaxOutputTokens: value })
-    })
-    reasoningEffortSelect?.addEventListener('change', () => {
-      const value = REASONING_EFFORT_OPTIONS.includes(reasoningEffortSelect.value)
-        ? reasoningEffortSelect.value
-        : DEFAULT_REASONING_EFFORT
-      reasoningEffortSelect.value = value
-      deps.persistSettings?.({ aiReasoningEffort: value })
-    })
-    settingsOverlay?.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        closeSettings()
-      }
-    })
-
     composer?.addEventListener('input', () => {
       autosizeComposer()
       syncCommandMenuWithComposer()
@@ -2423,44 +1935,7 @@ export function initAiPanel(deps = {}) {
 
     // 快捷指令卡片在 renderCommandCards 内各自绑定点击（见指令区块），此处不再按 data-quick-prompt 委托
 
-    commandsOpenBtn?.addEventListener('click', () => openCommandsDialog())
-    commandsClose?.addEventListener('click', () => closeCommandsDialog())
-    commandsOverlay
-      ?.querySelector('#ai-cmd-save')
-      ?.addEventListener('click', () => saveCommandFromForm())
-    commandsOverlay?.querySelector('#ai-cmd-export')?.addEventListener('click', () => exportCommands())
-    commandsOverlay?.querySelector('#ai-cmd-import')?.addEventListener('click', () => openImportCommands())
-    const importFile = commandsOverlay?.querySelector('#ai-cmd-import-file')
-    importFile?.addEventListener('change', async () => {
-      const file = importFile.files?.[0]
-      if (!file) return
-      try {
-        const text = await file.text()
-        importCommandsFromText(text)
-      } catch (error) {
-        setCommandsStatus(`读取文件失败：${error?.message || error}`, 'error')
-      } finally {
-        importFile.value = ''
-      }
-    })
-    commandsOverlay?.querySelector('#ai-cmd-import-paste')?.addEventListener('click', async () => {
-      try {
-        const text = await navigator.clipboard.readText()
-        importCommandsFromText(text)
-      } catch {
-        setCommandsStatus('无法读取剪贴板，请用「导入文件」', 'error')
-      }
-    })
-    commandsOverlay?.addEventListener('click', (event) => {
-      if (event.target === commandsOverlay) closeCommandsDialog()
-    })
-    commandsOverlay?.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        closeCommandsDialog()
-      }
-    })
+    commandsOpenBtn?.addEventListener('click', () => deps.openSettings?.('ai-commands'))
 
     messagesEl?.addEventListener('click', (event) => {
       const source = event.target instanceof Element ? event.target : null
@@ -2479,7 +1954,7 @@ export function initAiPanel(deps = {}) {
         return
       }
       const settingsButton = source.closest('[data-open-settings]')
-      if (settingsButton) openSettings()
+      if (settingsButton) deps.openSettings?.('ai')
     })
 
     document.addEventListener('click', (event) => {
@@ -2539,7 +2014,6 @@ export function initAiPanel(deps = {}) {
     if (!aiApi) {
       aiAvailable = false
       setGenerating(false)
-      updateKeyUi()
       updateWelcomeStatus()
       updateQuickPrompts()
       return
@@ -2548,10 +2022,8 @@ export function initAiPanel(deps = {}) {
       const info = await aiApi.bootstrap()
       if (info && info.ok !== false) {
         if (Array.isArray(info.models) && info.models.length) models = info.models.slice()
-        if (info.provider?.name) providerName = info.provider.name
         if (info.defaultModel) defaultModelId = info.defaultModel
         hasKey = Boolean(info.hasKey)
-        maskedKey = info.maskedKey || ''
       } else if (info?.error) {
         showToast(`读取 AI 配置失败：${info.error?.message || info.error}`, 'error')
       }
@@ -2561,9 +2033,7 @@ export function initAiPanel(deps = {}) {
     }
     aiAvailable = true
     renderModelMenu()
-    renderModelSelect()
     updateModelLabel()
-    updateKeyUi()
     updateWelcomeStatus()
     updateQuickPrompts()
     await refreshSessions({ silent: true })
@@ -2579,6 +2049,24 @@ export function initAiPanel(deps = {}) {
     }
   }
 
+  /**
+   * 设置页修改了模型 / 指令 / 上下文相关设置后，同步面板头部、快捷卡片与上下文栏。
+   * 不重放面板开合状态（避免设置页打开时把面板意外收起/展开）。
+   */
+  function syncSettings() {
+    reloadCommands()
+    renderCommandCards()
+    updateModelLabel()
+    refreshContext()
+    updateWelcomeStatus()
+    updateQuickPrompts()
+  }
+
+  /** API Key 在设置页变更后重新拉取 bootstrap（hasKey / maskedKey），刷新面板可用性 */
+  function refreshAiState() {
+    void loadBootstrap().then(() => syncSettings())
+  }
+
   function initFromSettings() {
     const settings = currentSettings()
     panelWidth = clamp(Number(settings.aiPanelWidth) || DEFAULT_PANEL_WIDTH, MIN_PANEL_WIDTH, MAX_PANEL_WIDTH)
@@ -2589,9 +2077,7 @@ export function initAiPanel(deps = {}) {
     refreshContext()
     updateWelcomeStatus()
     updateQuickPrompts()
-    renderModelSelect()
     updateModelLabel()
-    applyGenerationControls()
   }
 
   function destroy() {
@@ -2646,8 +2132,12 @@ export function initAiPanel(deps = {}) {
     expand: () => openPanel(),
     refreshContext: () => refreshContext(),
     refreshSessions: () => refreshSessions({ silent: true }),
-    openSettings: () => openSettings(),
-    openCommands: () => openCommandsDialog(),
+    openSettings: () => deps.openSettings?.('ai'),
+    openCommands: () => deps.openSettings?.('ai-commands'),
+    /** 设置页修改 AI 设置后同步面板（模型标签 / 指令 / 上下文栏），不重放面板开合状态 */
+    syncSettings,
+    /** 设置页修改 API Key 后重新拉取 bootstrap，刷新面板可用性 */
+    refreshAiState,
     /** 当前指令列表（自定义在前、内置在后），供编辑器右键菜单渲染 */
     getCommands: () => commands.map((command) => ({ ...command })),
     /** 指令在当前文档状态下是否可用 { ok, reason? } */

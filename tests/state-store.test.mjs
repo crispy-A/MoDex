@@ -248,6 +248,93 @@ test('sanitizeSettings：自定义 AI 指令默认空、清洗非法项、剔除
   assert.deepEqual(sanitizeSettings({}).aiCustomCommands, [])
 })
 
+test('sanitizeSettings：P1 启动 / 编辑器 / 预览偏好默认值与清洗', () => {
+  const defaults = sanitizeSettings({})
+  assert.equal(defaults.restoreFoldersOnStartup, true)
+  assert.equal(defaults.startupMode, 'welcome')
+  assert.equal(defaults.editorFont, 'mono')
+  assert.equal(defaults.tabSize, 2)
+  assert.equal(defaults.wordWrap, true)
+  assert.equal(defaults.previewSyncScroll, true)
+  assert.equal(defaults.previewWidth, 'comfortable')
+
+  const custom = sanitizeSettings({
+    restoreFoldersOnStartup: false,
+    startupMode: 'last-file',
+    editorFont: 'system',
+    tabSize: 4,
+    wordWrap: false,
+    previewSyncScroll: false,
+    previewWidth: 'wide',
+  })
+  assert.equal(custom.restoreFoldersOnStartup, false)
+  assert.equal(custom.startupMode, 'last-file')
+  assert.equal(custom.editorFont, 'system')
+  assert.equal(custom.tabSize, 4)
+  assert.equal(custom.wordWrap, false)
+  assert.equal(custom.previewSyncScroll, false)
+  assert.equal(custom.previewWidth, 'wide')
+
+  const invalid = sanitizeSettings({
+    restoreFoldersOnStartup: 'yes',
+    startupMode: 'hologram',
+    editorFont: 'comic-sans',
+    tabSize: 3,
+    wordWrap: 'yes',
+    previewSyncScroll: null,
+    previewWidth: 'huge',
+  })
+  assert.equal(invalid.restoreFoldersOnStartup, true)
+  assert.equal(invalid.startupMode, 'welcome')
+  assert.equal(invalid.editorFont, 'mono')
+  assert.equal(invalid.tabSize, 2)
+  assert.equal(invalid.wordWrap, true)
+  assert.equal(invalid.previewSyncScroll, true)
+  assert.equal(invalid.previewWidth, 'comfortable')
+})
+
+test('sanitizeSettings：快捷键覆盖清洗（白名单 / 规范化 / 保留键 / 冲突 / 默认值省略）', () => {
+  assert.deepEqual(sanitizeSettings({}).shortcuts, {})
+  assert.deepEqual(sanitizeSettings({ shortcuts: 'nope' }).shortcuts, {})
+  const result = sanitizeSettings({
+    shortcuts: {
+      'view:theme-toggle': 'shift+ctrl+y',
+      'file:new': 'Ctrl+Z',
+      'file:open': 'Ctrl+S',
+      'file:save': 'Ctrl+S',
+      'unknown:action': 'Ctrl+U',
+    },
+  })
+  assert.deepEqual(result.shortcuts, { 'view:theme-toggle': 'Ctrl+Shift+Y' })
+})
+
+test('StateStore：P1 / P2 偏好与快捷键持久化', async (t) => {
+  const file = await makeTempFile(t)
+  const store = new StateStore(file)
+  store.load()
+  store.updateSettings({
+    restoreFoldersOnStartup: false,
+    startupMode: 'last-file',
+    editorFont: 'system',
+    tabSize: 4,
+    wordWrap: false,
+    previewSyncScroll: false,
+    previewWidth: 'full',
+    shortcuts: { 'view:zoom-in': 'Ctrl+Shift+=' },
+  })
+  const reloaded = new StateStore(file)
+  reloaded.load()
+  const settings = reloaded.getSettings()
+  assert.equal(settings.restoreFoldersOnStartup, false)
+  assert.equal(settings.startupMode, 'last-file')
+  assert.equal(settings.editorFont, 'system')
+  assert.equal(settings.tabSize, 4)
+  assert.equal(settings.wordWrap, false)
+  assert.equal(settings.previewSyncScroll, false)
+  assert.equal(settings.previewWidth, 'full')
+  assert.deepEqual(settings.shortcuts, { 'view:zoom-in': 'Ctrl+Shift+=' })
+})
+
 test('StateStore：AI 设置持久化', async (t) => {
   const file = await makeTempFile(t)
   const store = new StateStore(file)

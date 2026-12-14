@@ -27,6 +27,8 @@ import { initEditor } from './editor.js'
 import { initPreview } from './preview.js'
 import { initTree } from './tree.js'
 import { initAiPanel } from './ai-panel.js'
+import { initSettings } from './settings.js'
+import { resolveShortcutAction, resolveShortcuts } from './shortcuts.js'
 import { createLoadGuard } from './load-guard.js'
 import {
   CONTEXT_WINDOW_IDS,
@@ -60,12 +62,21 @@ const DEFAULT_SETTINGS = {
   aiMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
   aiReasoningEffort: DEFAULT_REASONING_EFFORT,
   aiCustomCommands: [],
+  restoreFoldersOnStartup: true,
+  startupMode: 'welcome',
+  editorFont: 'mono',
+  tabSize: 2,
+  wordWrap: true,
+  previewSyncScroll: true,
+  previewWidth: 'comfortable',
+  shortcuts: {},
 }
 const MAX_ROOTS = 12
 const VIEW_NAMES = { edit: '编辑', split: '分栏', preview: '预览' }
 const SPLIT_STORAGE_KEY = 'qm:splitRatio'
 const DOM_ACTIONS = {
   'toggle-sidebar': 'view:toggle-sidebar',
+  'open-settings': 'app:settings',
   'new-doc': 'file:new',
   'open-file': 'file:open',
   'open-folder': 'file:open-folder',
@@ -104,6 +115,14 @@ const AI_REASONING_EFFORT_IDS = new Set(REASONING_EFFORTS)
 const AI_MAX_OUTPUT_TOKENS_MIN = MIN_OUTPUT_TOKENS
 const AI_MAX_OUTPUT_TOKENS_MAX = MAX_OUTPUT_TOKENS
 const AI_MAX_OUTPUT_TOKENS_DEFAULT = DEFAULT_MAX_OUTPUT_TOKENS
+const STARTUP_MODES = new Set(['welcome', 'last-file'])
+const EDITOR_FONTS = new Set(['mono', 'system'])
+const TAB_SIZES = new Set([2, 4])
+const PREVIEW_WIDTHS = new Set(['comfortable', 'wide', 'full'])
+/** 预览正文最大宽度映射（CSS 变量 --preview-max-width） */
+const PREVIEW_WIDTH_VALUES = { comfortable: '680px', wide: '820px', full: '100%' }
+/** 输入框内仍放行的全局动作（与旧行为一致：保存 / 打开 / 新建 / AI / 设置） */
+const ALLOWED_SHORTCUTS_IN_INPUT = new Set(['file:new', 'file:open', 'file:save', 'ai:toggle', 'app:settings'])
 
 /**
  * 应用菜单定义（单条导航栏，内容与原生菜单一一对应，不新增功能）。
@@ -166,8 +185,10 @@ const APP_MENU_DEFS = [
     id: 'help',
     label: '帮助',
     items: [
-      { label: '键盘快捷键', command: 'help:shortcuts' },
-      { label: '关于 MoDex', command: 'help:about' },
+      { label: '设置…', hint: 'Ctrl+,', action: 'app:settings' },
+      { separator: true },
+      { label: '键盘快捷键', action: 'app:settings-shortcuts' },
+      { label: '关于 MoDex', action: 'app:settings-about' },
     ],
   },
 ]
@@ -197,6 +218,7 @@ let toast = null
 let menus = null
 let appMenus = null
 let aiPanel = null
+let settingsPage = null
 /** 打开文档的并发令牌：只允许最后一次打开请求落地 */
 const documentLoads = createLoadGuard()
 let appMenuOpenKind = null
@@ -237,11 +259,15 @@ const ctx = {
     if (ui.statusPos) ui.statusPos.textContent = `行 ${line}, 列 ${column}`
   },
   onEditorScroll: (ratio) => {
+    if (!state.settings.previewSyncScroll) return
     if (state.viewMode === 'split') preview?.setScrollRatio(ratio)
   },
   onPreviewScroll: (ratio) => {
+    if (!state.settings.previewSyncScroll) return
     if (state.viewMode === 'split') editor?.setScrollRatio(ratio)
   },
+  /** Tab 缩进宽度（设置页可调，editor 在按键时读取） */
+  getTabSize: () => (Number(state.settings.tabSize) === 4 ? 4 : 2),
   openTreeFile: (path) => loadFilePath(path),
   openLinkedFile: (path) => loadFilePath(path),
   openExternal: async (url) => {
@@ -322,6 +348,30 @@ function toggleTheme() {
   persistSettings({ theme: next })
 }
 
+/** 设置页：主题三态（跟随系统 / 浅色 / 深色） */
+function setThemePreference(preference) {
+  const next = ['system', 'light', 'dark'].includes(preference) ? preference : 'system'
+  state.settings.theme = next
+  applyTheme(resolveTheme(next))
+  persistSettings({ theme: next })
+}
+
+/** 设置页：侧栏宽度（拖拽与设置页共用同一持久化字段） */
+function setSidebarWidth(width) {
+  const next = Math.round(clamp(Number(width) || state.settings.sidebarWidth, 180, 520))
+  state.settings.sidebarWidth = next
+  applySidebarWidth()
+  persistSettings({ sidebarWidth: next })
+}
+
+/** 设置页：正文字号（与 Ctrl+= / Ctrl+- 共用 normalizeFontSize） */
+function setFontSize(size) {
+  const next = normalizeFontSize(size)
+  state.settings.fontSize = next
+  applyFontSize()
+  persistSettings({ fontSize: next })
+}
+
 function applyViewMode() {
   if (appEl) appEl.dataset.view = state.viewMode
   if (ui.statusMode) ui.statusMode.textContent = VIEW_NAMES[state.viewMode] || '分栏'
@@ -393,6 +443,80 @@ function zoomFont(delta) {
   applyFontSize()
 }
 
+/** 编辑器字体：等宽 / 系统（通过 #app data 属性切换 CSS） */
+function applyEditorFont() {
+  if (!appEl) return
+  appEl.dataset.editorFont = EDITOR_FONTS.has(state.settings.editorFont) ? state.settings.editorFont : 'mono'
+}
+
+/** Tab 宽度：Tab 插入空格数与 CSS tab-size 共用 --editor-tab-size */
+function applyEditorTabSize() {
+  if (!appEl) return
+  const size = TAB_SIZES.has(Number(state.settings.tabSize)) ? Number(state.settings.tabSize) : 2
+  appEl.style.setProperty('--editor-tab-size', String(size))
+}
+
+/** 自动换行：textarea wrap 属性 + CSS（关闭时横向滚动） */
+function applyWordWrap() {
+  const enabled = Boolean(state.settings.wordWrap)
+  if (appEl) appEl.dataset.wordWrap = enabled ? 'on' : 'off'
+  editor?.applyWordWrap?.(enabled)
+}
+
+/** 预览正文宽度：舒适 680 / 宽松 820 / 全宽 100% */
+function applyPreviewWidth() {
+  if (!appEl) return
+  const value = PREVIEW_WIDTH_VALUES[state.settings.previewWidth] || PREVIEW_WIDTH_VALUES.comfortable
+  appEl.style.setProperty('--preview-max-width', value)
+}
+
+/** 设置页：编辑器字体 */
+function setEditorFont(font) {
+  state.settings.editorFont = EDITOR_FONTS.has(font) ? font : 'mono'
+  applyEditorFont()
+  persistSettings({ editorFont: state.settings.editorFont })
+}
+
+/** 设置页：Tab 宽度（2 / 4 空格） */
+function setTabSize(size) {
+  const next = TAB_SIZES.has(Number(size)) ? Number(size) : 2
+  state.settings.tabSize = next
+  applyEditorTabSize()
+  persistSettings({ tabSize: next })
+}
+
+/** 设置页：自动换行 */
+function setWordWrap(enabled) {
+  state.settings.wordWrap = Boolean(enabled)
+  applyWordWrap()
+  persistSettings({ wordWrap: state.settings.wordWrap })
+}
+
+/** 设置页：预览同步滚动（只影响编辑/预览之间的联动，不影响各自滚动） */
+function setPreviewSyncScroll(enabled) {
+  state.settings.previewSyncScroll = Boolean(enabled)
+  persistSettings({ previewSyncScroll: state.settings.previewSyncScroll })
+}
+
+/** 设置页：预览正文宽度 */
+function setPreviewWidth(width) {
+  state.settings.previewWidth = PREVIEW_WIDTHS.has(width) ? width : 'comfortable'
+  applyPreviewWidth()
+  persistSettings({ previewWidth: state.settings.previewWidth })
+}
+
+/** 设置页：启动时是否恢复上次打开的文件夹 */
+function setRestoreFoldersOnStartup(enabled) {
+  state.settings.restoreFoldersOnStartup = Boolean(enabled)
+  persistSettings({ restoreFoldersOnStartup: state.settings.restoreFoldersOnStartup })
+}
+
+/** 设置页：启动时打开欢迎页 / 上次打开的文件 */
+function setStartupMode(mode) {
+  state.settings.startupMode = STARTUP_MODES.has(mode) ? mode : 'welcome'
+  persistSettings({ startupMode: state.settings.startupMode })
+}
+
 function readSplitRatio() {
   try {
     const raw = localStorage.getItem(SPLIT_STORAGE_KEY)
@@ -425,6 +549,14 @@ function applySettings() {
     ? clamp(aiMaxOutputTokens, AI_MAX_OUTPUT_TOKENS_MIN, AI_MAX_OUTPUT_TOKENS_MAX)
     : AI_MAX_OUTPUT_TOKENS_DEFAULT
   if (!AI_REASONING_EFFORT_IDS.has(settings.aiReasoningEffort)) settings.aiReasoningEffort = 'high'
+  if (typeof settings.restoreFoldersOnStartup !== 'boolean') settings.restoreFoldersOnStartup = true
+  if (!STARTUP_MODES.has(settings.startupMode)) settings.startupMode = 'welcome'
+  if (!EDITOR_FONTS.has(settings.editorFont)) settings.editorFont = 'mono'
+  settings.tabSize = TAB_SIZES.has(Number(settings.tabSize)) ? Number(settings.tabSize) : 2
+  if (typeof settings.wordWrap !== 'boolean') settings.wordWrap = true
+  if (typeof settings.previewSyncScroll !== 'boolean') settings.previewSyncScroll = true
+  if (!PREVIEW_WIDTHS.has(settings.previewWidth)) settings.previewWidth = 'comfortable'
+  if (!settings.shortcuts || typeof settings.shortcuts !== 'object') settings.shortcuts = {}
 
   // 多根工作区：清洗已保存的文件夹列表与当前激活根
   settings.openFolders = normalizeOpenFolders(settings.openFolders)
@@ -446,6 +578,10 @@ function applySettings() {
   applySidebarWidth()
   applySplitRatio()
   applyFontSize()
+  applyEditorFont()
+  applyEditorTabSize()
+  applyWordWrap()
+  applyPreviewWidth()
 }
 
 /** 规范化持久化的根文件夹列表：绝对路径、去重（大小写不敏感）、最多 12 个 */
@@ -482,6 +618,38 @@ function persistSettings(patch) {
   Object.assign(state.settings, patch)
   Object.assign(settingsPatch, patch)
   flushSettings()
+  // 设置页若打开，同步控件显示（快捷键 / 菜单等外部入口改动设置时）
+  settingsPage?.refresh?.()
+}
+
+/** 设置备份导入：主进程按 Settings 契约清洗后应用，再同步外观 / 面板 / 设置页 */
+async function applyImportedSettings(patch, commands) {
+  const saved = await api.saveSettings(patch && typeof patch === 'object' ? patch : {})
+  if (saved && typeof saved === 'object') Object.assign(state.settings, saved)
+  applySettings()
+  applyWordWrap()
+  aiPanel?.syncSettings?.()
+  if (Array.isArray(commands)) await saveAiCommands(commands)
+  settingsPage?.refresh?.()
+  return state.settings
+}
+
+/** 清空最近打开记录（设置页「关于与数据」） */
+async function clearAllRecent() {
+  await api.clearRecent('all')
+  state.recentFiles = []
+  state.recentFolders = []
+  renderRecent()
+}
+
+/** 自定义 AI 指令：以主进程清洗后的结果为准，同步 settings、面板指令与设置页计数 */
+async function saveAiCommands(list) {
+  const settings = await api.saveSettings({ aiCustomCommands: Array.isArray(list) ? list : [] })
+  const cleaned = settings?.aiCustomCommands || []
+  state.settings.aiCustomCommands = cleaned
+  aiPanel?.reloadCommands?.()
+  settingsPage?.refresh?.()
+  return cleaned
 }
 
 // ---------------------------------------------------------------------------
@@ -1834,8 +2002,6 @@ function onGlobalKeydown(event) {
     }
     return
   }
-  if (event.altKey) return
-  const key = event.key.toLowerCase()
   const active = document.activeElement
   const editorFocused = Boolean(active && active.id === 'editor')
   const inputLike =
@@ -1844,7 +2010,11 @@ function onGlobalKeydown(event) {
       (event.target.tagName === 'TEXTAREA' && !editorFocused) ||
       event.target.isContentEditable)
 
-  // 查找栏 / 行内输入框内只处理 Ctrl+S / Ctrl+O / Ctrl+N / Esc
+  // 快捷键映射来自默认表 + 用户在设置页的覆盖（P2，见 shortcuts.js）
+  const shortcutMap = resolveShortcuts(state.settings.shortcuts)
+  const action = resolveShortcutAction(shortcutMap, event)
+
+  // 查找栏 / 行内输入框内只放行安全的全局动作（保存 / 打开 / 新建 / AI / 设置）
   if (inputLike) {
     if (event.key === 'Escape') {
       if (editor?.isFindOpen()) {
@@ -1853,93 +2023,26 @@ function onGlobalKeydown(event) {
       }
       return
     }
-    if (event.shiftKey && key === 'a') {
+    if (action && ALLOWED_SHORTCUTS_IN_INPUT.has(action)) {
       event.preventDefault()
-      void dispatch('ai:toggle')
-      return
-    }
-    if (key === 's' && !event.shiftKey) {
-      event.preventDefault()
-      void dispatch('file:save')
-    } else if (key === 'o' && !event.shiftKey) {
-      event.preventDefault()
-      void dispatch('file:open')
-    } else if (key === 'n' && !event.shiftKey) {
-      event.preventDefault()
-      void dispatch('file:new')
+      void dispatch(action)
     }
     return
   }
 
-  if (event.shiftKey) {
-    if (key === 's') {
-      event.preventDefault()
-      void dispatch('file:save-as')
-      return
-    }
-    if (key === 't') {
-      event.preventDefault()
-      void dispatch('view:theme-toggle')
-      return
-    }
-    if (key === 'e') {
-      event.preventDefault()
-      void dispatch('view:toggle-sidebar')
-      return
-    }
-    if (key === 'a') {
-      event.preventDefault()
-      void dispatch('ai:toggle')
-      return
-    }
+  if (action) {
+    event.preventDefault()
+    void dispatch(action)
     return
   }
 
-  switch (key) {
-    case 'n':
-      void dispatch('file:new')
-      break
-    case 'o':
-      void dispatch('file:open')
-      break
-    case 's':
-      void dispatch('file:save')
-      break
-    case 'f':
-      void dispatch('edit:find')
-      break
-    case 'w':
-      void dispatch('file:close')
-      break
-    case '1':
-      void dispatch('view:edit')
-      break
-    case '2':
-      void dispatch('view:split')
-      break
-    case '3':
-      void dispatch('view:preview')
-      break
-    case 'b':
-      // 编辑器内的 Ctrl+B 由 editor.js 处理为加粗
-      if (editorFocused) return
-      void dispatch('view:toggle-sidebar')
-      break
-    case '=':
-    case '+':
-      void dispatch('view:zoom-in')
-      break
-    case '-':
-    case '_':
-      void dispatch('view:zoom-out')
-      break
-    case '0':
-      void dispatch('view:zoom-reset')
-      break
-    default:
-      return
+  // 兼容历史行为：编辑器外 Ctrl+B 切换侧栏（编辑器内的 Ctrl+B 由 editor.js 处理为加粗；
+  // 该组合不进入自定义表，避免抢占编辑器内置快捷键）
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
+    if (editorFocused) return
+    event.preventDefault()
+    void dispatch('view:toggle-sidebar')
   }
-  event.preventDefault()
 }
 
 const ACTION_HANDLERS = {
@@ -1964,6 +2067,9 @@ const ACTION_HANDLERS = {
   'tree:new-folder': () => tree?.startCreate('folder'),
   'tree:refresh': () => tree?.refresh(),
   'ai:toggle': () => aiPanel?.toggle(),
+  'app:settings': () => settingsPage?.toggle(),
+  'app:settings-shortcuts': () => settingsPage?.open('shortcuts'),
+  'app:settings-about': () => settingsPage?.open('about'),
 }
 
 // ---------------------------------------------------------------------------
@@ -2111,6 +2217,18 @@ function initModules() {
   tree = initTree(ctx)
 }
 
+/** 打开设置页前收起其它浮层，避免 Esc / 点击被多个层同时处理 */
+function closeFloatingPanels() {
+  closeAppMenu()
+  closeAppSubmenu()
+  try {
+    menus?.close()
+  } catch (error) {
+    console.warn('[MoDex] 关闭右键菜单失败', error)
+  }
+  if (editor?.isFindOpen?.()) editor.closeFind()
+}
+
 // ---------------------------------------------------------------------------
 // 启动
 // ---------------------------------------------------------------------------
@@ -2196,6 +2314,10 @@ async function boot() {
   Object.assign(state.settings, DEFAULT_SETTINGS, info?.settings || {})
   applySettings()
   initModules()
+  applyEditorFont()
+  applyEditorTabSize()
+  applyWordWrap()
+  applyPreviewWidth()
   wireEvents()
   renderRecent()
   updateDocUi()
@@ -2208,20 +2330,61 @@ async function boot() {
     getDocumentContext: getAiDocumentContext,
     applyAiResult,
     undoEditor: () => editor?.undo?.(),
+    // 旧 AI 设置弹窗已迁移到设置页：面板内所有「设置」入口走深链
+    openSettings: (page) => settingsPage?.open(page),
     // 审阅态需要编辑区可见：预览模式先切回分栏
     onRequestEditView: () => {
       if (state.viewMode === 'preview') setViewMode('split')
     },
   })
+  settingsPage = initSettings({
+    api,
+    toast,
+    getSettings: () => state.settings,
+    getAppVersion: () => state.appVersion,
+    getPreviewStyles: () => PREVIEW_STYLE_OPTIONS,
+    setThemePreference,
+    setViewMode: (mode) => setViewMode(mode),
+    setSidebarVisible: (visible) => setSidebarVisible(visible),
+    setSidebarWidth,
+    setFontSize,
+    setPreviewStyle: (style) => selectPreviewStyle(style, { notify: false }),
+    setEditorFont,
+    setTabSize,
+    setWordWrap,
+    setPreviewSyncScroll,
+    setPreviewWidth,
+    setRestoreFoldersOnStartup,
+    setStartupMode,
+    getPaths: () => state.paths,
+    getRecentSummary: () => ({ files: state.recentFiles.length, folders: state.recentFolders.length }),
+    clearRecentAll: () => clearAllRecent(),
+    reveal: (targetPath) => ctx.reveal(targetPath),
+    persistSettings,
+    applyImportedSettings,
+    onAiSettingsChanged: () => aiPanel?.syncSettings?.(),
+    onAiKeyChanged: () => aiPanel?.refreshAiState?.(),
+    onAiSessionsChanged: () => aiPanel?.refreshSessions?.(),
+    saveAiCommands,
+    onBeforeOpen: closeFloatingPanels,
+    openExternal: (url) => ctx.openExternal(url),
+  })
   const initial = info?.initial || {}
-  // 多根恢复：已保存的 openFolders 优先，其次命令行 initial.root
-  const restoredRoots = normalizeOpenFolders(state.settings.openFolders)
+  // 多根恢复：设置页「启动时恢复此前打开的文件夹」可关闭；命令行 initial.root 始终优先于欢迎页
+  const restoredRoots = state.settings.restoreFoldersOnStartup
+    ? normalizeOpenFolders(state.settings.openFolders)
+    : []
   if (restoredRoots.length > 0) {
     await replaceRoots(restoredRoots, state.settings.activeFolder)
   } else if (initial.root) {
     await openRoot(initial.root)
   }
-  if (initial.file) await loadFilePath(initial.file, { force: true })
+  if (initial.file) {
+    await loadFilePath(initial.file, { force: true })
+  } else if (state.settings.startupMode === 'last-file' && state.settings.lastFile) {
+    // 启动时打开上次文件：失败（被删除 / 不可读）按现有 toast 提示处理，不阻塞启动
+    await loadFilePath(state.settings.lastFile, { force: true })
+  }
   aiPanel?.refreshContext?.()
   // 说明：settings.lastFolder 只用于填充最近列表与默认保存目录，不单独自动打开
 }
@@ -2299,11 +2462,7 @@ if (typeof window !== 'undefined') {
     },
     /** 设置自定义 AI 指令：以主进程清洗后的结果为准，同步渲染层状态与面板指令列表 */
     async setAiCustomCommands(list) {
-      const settings = await api.saveSettings({ aiCustomCommands: Array.isArray(list) ? list : [] })
-      const cleaned = settings?.aiCustomCommands || []
-      state.settings.aiCustomCommands = cleaned
-      aiPanel?.reloadCommands?.()
-      return cleaned
+      return saveAiCommands(list)
     },
   }
   // 调试钩子只在 e2e / 自动保存验收模式暴露（主进程以 ?e2e=1 打开页面），普通运行不注册

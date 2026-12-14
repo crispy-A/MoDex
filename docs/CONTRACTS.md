@@ -79,7 +79,7 @@ interface Bootstrap {
   recentFiles: string[]        // 最多 10 条，最近在前
   recentFolders: string[]      // 最多 10 条
   initial: { file: string | null, root: string | null }  // 来自命令行参数
-  paths: { home: string, documents: string, desktop: string }
+  paths: { home: string, documents: string, desktop: string, userData: string }  // userData 供设置页「关于与数据」展示与「打开目录」（走 revealInExplorer，无新 IPC）
   appVersion: string
 }
 
@@ -105,6 +105,18 @@ interface Settings {
   aiCustomCommands: AiCommand[]              // 用户自定义 AI 指令，默认 []；主进程清洗（见 docs/AI-PANEL-SPEC.md §3.11）
   aiReasoningEffort: 'none' | 'low' | 'high' | 'max'
                                              // 思考等级（Responses API reasoning.effort），默认 'high'；none = 关闭思考
+  // ---- P1：启动 / 编辑器 / 预览偏好（统一设置页；全部有默认值，主进程 state-store.js 清洗）----
+  restoreFoldersOnStartup: boolean           // 启动时恢复上次打开的文件夹，默认 true；关闭后从欢迎页 / 命令行参数开始
+  startupMode: 'welcome' | 'last-file'       // 启动时打开欢迎页或上次编辑的文件（settings.lastFile），默认 'welcome'
+  editorFont: 'mono' | 'system'              // 编辑器字体：等宽 / 系统 UI 字体（作用于编辑区与 AI 审阅层），默认 'mono'
+  tabSize: 2 | 4                             // Tab 键与多行缩进的空格数，默认 2
+  wordWrap: boolean                          // 编辑区自动换行，默认 true；关闭后 textarea 横向滚动，不改变文件内容
+  previewSyncScroll: boolean                 // 编辑 / 预览同步滚动，默认 true
+  previewWidth: 'comfortable' | 'wide' | 'full'   // 预览正文最大宽度 680px / 820px / 100%，默认 'comfortable'
+  // ---- P2：应用级快捷键覆盖（只保存与默认值不同的项）----
+  shortcuts: Record<string, string>          // actionId → combo；默认组合见 src/renderer/js/shortcuts.js，
+                                             // 清洗规则见 src/main/settings-shortcuts.js（action 白名单 / 组合规范化 /
+                                             // 保留键拒绝 / 冲突丢弃 / 默认值省略）；非法项被主进程丢弃
 }
 
 /** 用户自定义 AI 指令；内置指令由渲染层 ai-commands.js 提供，不入 Settings。清洗规则见 docs/AI-PANEL-SPEC.md §3.11 */
@@ -297,13 +309,38 @@ type MenuAction =
 `file:new` 新建文档（内存未命名缓冲）、`file:open` 打开文件、`file:open-folder` 添加文件夹（多根）、
 `file:save` 保存、`file:save-as` 另存为、`file:close` 关闭当前文档、
 `edit:find` 查找、`view:edit|split|preview` 切换视图、`view:toggle-sidebar` 侧栏显隐、
-`view:theme-toggle` 浅色/深色切换、`view:zoom-in|out|reset` 字号。
+`view:theme-toggle` 浅色/深色切换、`view:zoom-in|out|reset` 字号、
+`app:settings` 打开设置页（工具栏齿轮 `data-action="open-settings"` 映射；帮助菜单的快捷键/关于分别为 `app:settings-shortcuts` / `app:settings-about`）。
 
 > 工具栏精简后（见 `docs/MULTI-FOLDER-SPEC.md`），`file:new/open/open-folder/save/save-as` 只保留在应用菜单、
-> 全局快捷键、欢迎页与右键菜单中；工具栏只保留 `toggle-sidebar`、三个视图入口与 `theme-toggle`。
+> 全局快捷键、欢迎页与右键菜单中；工具栏保留 `toggle-sidebar`、三个视图入口、`theme-toggle` 与 `open-settings`
+> （对应渲染层动作 `app:settings`），另有 AI 面板入口 `data-ai-toggle`（不计入 `data-action`）。
+> 工具栏现共 **6 个 `[data-action]`**：`toggle-sidebar` / `view-edit|split|preview` / `theme-toggle` / `open-settings`。
 > 原生菜单栏已隐藏并合并为单条导航栏（见 `docs/APP-MENUBAR-SPEC.md`）：四个菜单入口在渲染层自绘
 > （`data-app-menu="file|edit|view|help"`），role 类动作通过 `api.runMenuCommand(command)` 调用主进程。
 > `onTreeChanged(rootPath)` 在多根下携带**发生变更的那个根**；主进程按「变更路径所属根」精确通知。
+
+### 设置页（渲染层内部界面，v1.1+）
+
+- 设置页是**渲染层内部界面**，不新增 `window.api`；继续沿用既有 `api.bootstrap().settings` /
+  `api.saveSettings(patch)` 与 `api.ai.*`；P1 新增的 7 个偏好字段与 P2 的 `shortcuts` 见 §2 `Settings`
+  （主进程 `state-store.js` 清洗；`Bootstrap.paths.userData` 供「关于与数据」展示数据目录）。
+- 入口：工具栏最右设置齿轮（`data-action="open-settings"` → 渲染层动作 `app:settings`）、全局 `Ctrl+,`（开/关），
+  帮助菜单「设置…」（`app:settings`）/「键盘快捷键」（`app:settings-shortcuts`）/「关于 MoDex」（`app:settings-about`）；
+  AI 面板 header 齿轮与「管理指令…」深链到 `#settings` 的 `ai` / `ai-commands` 分区。
+- DOM：根节点 `#settings`（遮罩 + 面板），分区 `[data-settings-page="general|editor|preview|ai|shortcuts|about|ai-commands"]`，
+  设置行 `[data-settings-row]`；旧 AI 设置/指令弹窗 `#ai-settings` / `#ai-commands` 的 DOM 与打开逻辑已删除，
+  e2e 选择器相应迁移到 `#settings …`。
+- `MenuAction` 与 `runMenuCommand` 契约**保持不变**；原生 `help:shortcuts` / `help:about` 命令仍在主进程保留为
+  兼容兜底，但界面入口已指向设置页对应分区（见 `docs/APP-MENUBAR-SPEC.md` §2）。
+- **应用级快捷键由默认表 + 覆盖映射驱动**：`src/renderer/js/shortcuts.js` 提供 16 个应用级动作的默认组合
+  （`SHORTCUT_ACTIONS` / `resolveShortcuts`）、事件 → 组合（`comboFromEvent`）与冲突检测；实际按键 =
+  默认表 + `settings.shortcuts` 覆盖（`resolveShortcutAction`），渲染层不再硬编码 switch。`Ctrl+,` 也是其中一项
+  （默认打开 / 关闭设置页，可在设置页修改）。编辑器内置键位（Ctrl+Z / Y / X / C / V / A / B / I / K、Ctrl+`、Tab、
+  Enter 等）由 editor.js 处理，为保留键、不可覆盖。
+- **设置备份**：导出 / 导入是渲染层功能（`src/renderer/js/settings-backup.js` 纯函数，入口在设置页「关于与数据」），
+  导入仍走既有 `api.saveSettings(patch)`，由主进程按本契约清洗并即时应用。备份只含可移植偏好（外观 / 编辑器 / 预览 /
+  AI 生成参数 / 快捷键 / 自定义指令），**不会写入 API Key、会话、最近列表、已打开文件夹与窗口位置**。
 
 ## 4. 安全性约束
 

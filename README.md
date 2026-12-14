@@ -5,6 +5,7 @@
 > 本地优先的 Markdown 桌面编辑器：编辑、实时预览、文件与文件夹管理，纯离线、无需账号。
 > 界面采用 Codex 风格的单色设计语言：发丝线分区、精密排版、低装饰、键盘优先。
 > 可选接入 **DeepSeek AI 写作助手**（右侧对话面板，Responses API，API Key 仅加密保存在本机）。
+> 支持自定义应用级快捷键、导出 / 导入设置备份；偏好全部保存在本机。
 > 基于 Electron（渲染层零构建、零额外运行时依赖）。
 
 ![MoDex 界面](docs/screenshots/18-single-navbar.png)
@@ -13,17 +14,18 @@
 
 | 分类 | 能力 |
 | --- | --- |
-| 导航 | **单条 40px 导航栏**：原生菜单栏已隐藏并合并进工具栏（文件/编辑/视图/帮助 自绘下拉 + 视图切换 + 主题），保留原生快捷键 |
+| 导航 | **单条 40px 导航栏**：原生菜单栏已隐藏并合并进工具栏（文件/编辑/视图/帮助 自绘下拉 + 视图切换 + 主题 + AI + 设置齿轮），保留原生快捷键 |
 | 预览样式 | **7 套内置 Markdown 预览样式**（Codex 极简 / GitHub / Vue / Notion / 飞书 / Tailwind Typography / 报刊衬线），「视图 → 预览样式」切换、持久化、重启恢复，深浅主题各自适配 |
-| AI 助手（可选） | **右侧 AI 对话面板**：DeepSeek Responses API 流式对话、思考折叠、停止生成、错误重试、模型切换（deepseek-flash / deepseek-v4-pro）、当前文档上下文、**选中文字 →「添加到对话」引用 chip**（随下一条消息发送，预览区的选择也可引用）、本地会话历史；API Key 用系统密钥环加密存储、只在主进程使用（入口：工具栏 AI 图标 / `Ctrl+Shift+A`） |
-| AI 指令 | **内置 11 条 + 自定义指令**（润色 / 润色全文 / 续写 / 扩写 / 缩写 / 中英互译 / 修正错别字 / 转表格 / 总结 / 大纲）：每条指令带作用域（选区 / 文档）与回答去向；入口有三处——欢迎区快捷卡片、输入框 `/` 命令菜单（按名称过滤，↑↓ Enter）、**编辑器右键菜单「AI · …」**；自定义指令可增删改、导入 / 导出 JSON，只保存在本机 |
+| AI 助手（可选） | **右侧 AI 对话面板**：DeepSeek Responses API 流式对话、思考折叠、停止生成、错误重试、模型切换（deepseek-flash / deepseek-v4-pro）、当前文档上下文、**选中文字 →「添加到对话」引用 chip**（随下一条消息发送，预览区的选择也可引用）、本地会话历史；API Key 用系统密钥环加密存储、只在主进程使用（入口：工具栏 AI 图标 / `Ctrl+Shift+A`；AI 设置与 Key 配置在统一设置页，面板 header 齿轮深链「AI 助手」分区） |
+| AI 指令 | **内置 11 条 + 自定义指令**（润色 / 润色全文 / 续写 / 扩写 / 缩写 / 中英互译 / 修正错别字 / 转表格 / 总结 / 大纲）：每条指令带作用域（选区 / 文档）与回答去向；入口有三处——欢迎区快捷卡片、输入框 `/` 命令菜单（按名称过滤，↑↓ Enter）、**编辑器右键菜单「AI · …」**；自定义指令在设置页「AI 指令」子页增删改、导入 / 导出 JSON，只保存在本机 |
 | 写回文档 | **编辑区审阅态**：明确要求润色 / 续写 / 扩写 / 缩写 / 翻译 / 修正 / 润色全文 / 整理时，AI 的修改直接在**编辑区原位**以行级 diff 呈现（删除行红底、新增行绿底，多处修改逐块勾选），悬浮条选择**保留 / 撤销 / 重新生成**；保留后整篇一次写入，**Ctrl+Z 一次回退**（toast 也可撤销）；Esc 或切换文档 = 撤销；普通提问不改文档 |
 | 自动保存 | **切换文件 / 新建 / 关闭文档 / 关闭软件时自动保存**：有路径静默写盘，未命名走另存为；保存失败或取消则中止操作、不丢数据（关闭软件不再弹保存询问）。**停止修改 10 秒也会自动保存一次**（有路径的文档静默写盘；未命名文档只提示、不弹窗；外部修改冲突仍会确认） |
-| 工作区 | **同时打开多个文件夹**（Codex 项目列表式侧栏）：文件夹可展开/折叠/切换、从列表移除（不删除磁盘文件）、启动时恢复上次打开的文件夹；每个文件夹独立监听外部变更 |
+| 工作区 | **同时打开多个文件夹**（Codex 项目列表式侧栏）：文件夹可展开/折叠/切换、从列表移除（不删除磁盘文件）、启动时可恢复上次打开的文件夹（可在设置中关闭）；每个文件夹独立监听外部变更 |
 | 编辑 | Markdown 源码编辑、Tab 缩进、Enter 自动续写列表、加粗/斜体/链接/行内代码快捷键、查找（Ctrl+F）、**粘贴 / 拖入图片**（自动存到文档目录 `assets/` 并在光标处插入相对引用，Ctrl+Z 可撤销；未命名文档先另存为） |
 | 预览 | 实时渲染（标题/列表/任务列表/表格/引用/代码块/图片/链接）、标题锚点、编辑与预览按比例双向滚动同步 |
 | 视图 | 编辑 / 分栏 / 预览三种模式，侧栏可拖拽显隐与调宽，编辑/预览分隔条可拖拽 |
-| 文件 | 新建文档、打开文件（对话框/文件树/系统二次打开）、保存（Ctrl+S）、另存为（Ctrl+Shift+S）、关闭文档；工具栏精简为品牌/侧栏/视图/主题，操作入口保留在菜单与快捷键 |
+| 设置 | **统一设置页**：Codex 式左侧分组导航（通用 / 编辑 / 预览 / AI 助手 / 快捷键 / 关于与数据 6 分区）+ 搜索 + 即改即存；AI 指令改为设置子页；**启动**（恢复上次文件夹 / 启动时打开欢迎页或上次文件）、**编辑器**（字体等宽或系统 / Tab 宽度 / 自动换行）、**预览**（同步滚动 / 内容宽度）、**快捷键自定义**（录制 / 冲突检测 / 恢复默认）、**设置备份**（导出 / 导入 JSON，不含 API Key 与会话）、**数据目录与最近记录**（打开目录 / 清空）；入口：工具栏最右齿轮 / `Ctrl+,` / 帮助菜单 |
+| 文件 | 新建文档、打开文件（对话框/文件树/系统二次打开）、保存（Ctrl+S）、另存为（Ctrl+Shift+S）、关闭文档；工具栏为品牌/侧栏/应用菜单 + 视图/主题/AI/设置，操作入口保留在菜单与快捷键 |
 | 数据安全 | 保存前比对磁盘**内容哈希版本**（sha256），外部修改/删除后提示「覆盖保存 / 重新加载 / 另存为 / 取消」；当前文件被外部修改时干净文档自动重载、脏文档显示提示条；未保存关闭/切换有确认 |
 | 文件夹 | 打开文件夹、文件树按需展开、外部变更自动刷新（fs.watch） |
 | 文件管理 | 新建 Markdown 文件、新建文件夹、重命名、删除到系统回收站（仅删空文件夹，带确认）、在资源管理器中显示、复制路径 |
@@ -68,14 +70,18 @@
 | --- | --- |
 | ![AI 面板浅色](docs/screenshots/22-ai-panel-light.png) | ![AI 面板深色](docs/screenshots/23-ai-panel-dark.png) |
 
-| AI 设置（API Key / 模型 / 连接测试） |
-| --- |
-| ![AI 设置](docs/screenshots/24-ai-settings.png) |
+| 设置页 · AI 分区（浅色） | 设置页 · 通用分区（浅色） |
+| --- | --- |
+| ![设置页 AI 分区](docs/screenshots/24-settings-ai.png) | ![设置页通用分区](docs/screenshots/25-settings-general.png) |
+
+| 设置页 · AI 分区（深色） | 设置页 · AI 指令子页 |
+| --- | --- |
+| ![设置页 AI 分区深色](docs/screenshots/26-settings-ai-dark.png) | ![设置页 AI 指令子页](docs/screenshots/27-settings-commands.png) |
 
 ## 设计语言（Codex 风格）
 
 - **单色体系**：黑白灰承担全部层级，仅一个低饱和石板蓝用于焦点/选中/链接，无彩色图标、无渐变、无发光。
-- **单条导航栏**：隐藏 Windows 原生菜单栏，文件/编辑/视图/帮助 与品牌、视图切换、主题同处一条 40px 工具栏（应用菜单对象仍保留以维持原生快捷键）。
+- **单条导航栏**：隐藏 Windows 原生菜单栏，文件/编辑/视图/帮助 与品牌、视图切换、主题、AI、设置同处一条 40px 工具栏（应用菜单对象仍保留以维持原生快捷键）。
 - **发丝线分区**：面板之间用 1px 边框而不是阴影；阴影只给右键菜单、查找栏、toast 等浮层。
 - **精密排版**：UI 12.5px、微标签 10.5px 大写 + 0.08em 字距、路径与状态用等宽字体；树行 24px、状态栏 24px、工具栏 40px。
 - **暖白/近黑中性色**：浅色为纸感暖白（`#fafaf8`），深色为近黑中性（`#0e0e0f`），整体低饱和。
@@ -97,18 +103,18 @@ npm start        # 启动应用
 
 ## AI 写作助手（可选，需自备 DeepSeek API Key）
 
-- 打开：工具栏右侧 AI 图标或 `Ctrl+Shift+A`（也可从「视图 → AI 写作助手」）；面板可拖拽宽度、收起为 40px 侧条。
-- 首次使用：点面板 header 的齿轮 → 粘贴 [DeepSeek API Key](https://platform.deepseek.com/api_keys) → 「保存并验证」；
+- 打开：工具栏右侧 AI 图标或 `Ctrl+Shift+A`（也可从「视图 → AI 写作助手」）；面板可拖拽宽度、收起为 40px 侧条。侧条不再提供独立展开按钮：点侧条顶部的 AI 标识、工具栏 AI 图标，或侧条内的「新对话 / 历史」即可展开。
+- 首次使用：点面板 header 的齿轮（深链设置页「AI 助手」分区），或工具栏齿轮 / `Ctrl+,` 打开设置页 → 「配置密钥」→ 粘贴 [DeepSeek API Key](https://platform.deepseek.com/api_keys) → 「保存并验证」；
   Key 使用系统密钥环（Electron `safeStorage` / Windows DPAPI）加密后保存在本机 `userData/ai/api-key.bin`，
   **不会写入文档、不会进仓库、日志不记录**，渲染层只能看到掩码后的 `••••••••xxxx`。
-- 模型：`deepseek-flash`（默认，快）/ `deepseek-v4-pro`（更强推理）可在面板内切换。
-- 生成参数：AI 设置里可调**上下文窗口**（自动 1M / 32K / 64K / 128K / 256K / 512K / 1M，默认 128K）、
+- 模型：`deepseek-flash`（默认，快）/ `deepseek-v4-pro`（更强推理）可在面板内临时切换；**默认模型**在设置页「AI 助手」分区选择。
+- 生成参数：设置页「AI 助手」分区可调**上下文窗口**（自动 1M / 32K / 64K / 128K / 256K / 512K / 1M，默认 128K）、
   **最大输出 token**（4K–384K，默认 8K）、**思考等级**（关闭 / 低 / 高（默认）/ 最高）。
   数值上限取自 DeepSeek 官方（两个模型均为上下文 1M、单次输出 384K），超出窗口时自动裁剪最早消息。
 - 能力：多轮对话、流式回答、思考过程折叠、停止生成、错误重试、Markdown/代码块渲染与复制、**AI 指令**（见下）、当前文档上下文开关、本地会话历史（最多 200 个）。
 - **AI 指令与写回**：内置 11 条指令（润色选中 / 润色全文 / 续写 / 扩写 / 缩写 / 译成英文 / 译成中文 / 修正错别字 / 整理为表格 / 总结当前文档 / 生成文档大纲），每条声明作用域（`selection` / `document` / `none`）与去向（`none` = 仅回答，其余 = 改文档）。
   改文档的指令会在提示词末尾自动追加输出约束（选区类「只输出正文」、全文类「输出完整文档」），回答完成后**编辑区原位进入审阅态**：行级 diff 逐处勾选，悬浮条「保留 / 撤销 / 重新生成」；保留后经 `execCommand('insertText')` 写入原生撤销栈，Ctrl+Z 一次回退。Esc 或切换文档即撤销。
-  自定义指令（最多 40 条）在输入框工具条「AI 指令」按钮打开的管理弹窗里增删改、导入 / 导出 JSON，持久化在 `settings.aiCustomCommands`（主进程清洗）。
+  自定义指令（最多 40 条）在设置页「AI 指令」子页增删改、导入 / 导出 JSON（AI 面板输入框工具条的「管理指令…」深链直达），持久化在 `settings.aiCustomCommands`（主进程清洗）。
   入口：欢迎区快捷卡片、输入框 `/` 命令菜单、编辑器右键菜单「AI · …」。契约见 `docs/AI-PANEL-SPEC.md` §3.11。
 - 网络与隐私：所有请求由主进程通过 Electron `net.fetch` 发出（走系统代理），渲染层没有网络权限；
   只有打开「当前文档」上下文开关（或快捷提问）时才会把当前文档内容发给 DeepSeek，发送量受「上下文窗口」预算约束
@@ -117,16 +123,16 @@ npm start        # 启动应用
 
 ## 下载（GitHub Releases）
 
-- **Windows 安装包**：[MoDex-1.1.0-setup.exe](https://github.com/crispy-A/MoDex/releases/download/v1.1.0/MoDex-1.1.0-setup.exe)（98.4 MB）
-- **绿色便携版**：[MoDex-1.1.0-win32-x64-portable.zip](https://github.com/crispy-A/MoDex/releases/download/v1.1.0/MoDex-1.1.0-win32-x64-portable.zip)（135.8 MB，解压即用）
-- 校验文件（`.sha256`）与安装包/便携版同一 Release 页面提供；更新说明见 [docs/RELEASE-NOTES-v1.1.0.md](docs/RELEASE-NOTES-v1.1.0.md)。
+- **Windows 安装包**：[MoDex-1.2.0-setup.exe](https://github.com/crispy-A/MoDex/releases/download/v1.2.0/MoDex-1.2.0-setup.exe)（94.7 MB）
+- **绿色便携版**：[MoDex-1.2.0-win32-x64-portable.zip](https://github.com/crispy-A/MoDex/releases/download/v1.2.0/MoDex-1.2.0-win32-x64-portable.zip)（132 MB，解压即用）
+- 校验文件（`.sha256`）与安装包/便携版同一 Release 页面提供；更新说明见 [docs/RELEASE-NOTES-v1.2.0.md](docs/RELEASE-NOTES-v1.2.0.md)。
 - 仓库不再提交二进制文件（安装包/便携版通过 [Releases](https://github.com/crispy-A/MoDex/releases) 分发），保持仓库轻量。
 
 ## 打包便携版
 
 ```powershell
 npm run package
-# 产物：release/MoDex-1.1.0-win32-x64/MoDex.exe
+# 产物：release/MoDex-1.2.0-win32-x64/MoDex.exe
 ```
 
 打包脚本复用 `node_modules/electron/dist` 已解压的运行时，**只把 `src/` 与 `assets/` 放进
@@ -144,7 +150,7 @@ npm run package
 ```powershell
 winget install JRSoftware.InnoSetup   # 首次：安装 Inno Setup 6（仅构建机需要）
 npm run installer
-# 产物：release/MoDex-1.1.0-setup.exe（约 98.4 MB）
+# 产物：release/MoDex-1.2.0-setup.exe（约 94.7 MB）
 ```
 
 ![安装向导](docs/installer/installer-wizard.png)
@@ -153,16 +159,16 @@ npm run installer
 - 升级使用固定 AppId 覆盖安装；**卸载保留** `%APPDATA%\MoDex`（设置、AI 会话与加密后的 API Key），重装自动恢复；
 - 安装包未签名，首次运行 SmartScreen 可能提示「未知发布者」；桌面/开始菜单图标为 MoDex Logo；详细说明、构建参数与验证记录见
   [docs/INSTALLER.md](docs/INSTALLER.md)。
-- 已用「安装 → 已安装 exe 跑完整两阶段 smoke（144/144 + 阶段二）→ 静默卸载」验证清理干净。
+- 已用「安装 → 已安装 exe 跑完整两阶段 smoke（196/196 + 阶段二）→ 静默卸载」验证清理干净。
 - 安装包与便携版通过 **GitHub Releases** 分发（含 `.sha256` 校验）；仓库只保留源码与构建脚本，二进制不入库。
 
 ## 测试与验收
 
 ```powershell
-npm test                                   # 单元测试：文件系统 / 保存服务 / 状态 / AI 协议与预算 / AI 指令 / 安全回归 / 契约一致性（183 项）
-npm run check                              # 语法门禁：src / scripts / tests 下全部 JS/MJS 可解析
-npm run smoke                              # 两阶段端到端验收：界面断言 176 项 + 关闭自动保存
-npm run smoke -- --app "release/MoDex-1.1.0-win32-x64/MoDex.exe"   # 验收打包产物
+npm test                                   # 单元测试：文件系统 / 保存服务 / 状态 / AI 协议与预算 / AI 指令 / 设置页（qa-settings-page）/ 快捷键（shortcuts、settings-shortcuts）/ 设置备份（settings-backup）/ 安全回归 / 契约一致性（207 项）
+npm run check                              # 语法门禁：src / scripts / tests 下全部 JS/MJS 可解析（70 个文件）
+npm run smoke                              # 两阶段端到端验收：界面断言 196 项 + 关闭自动保存
+npm run smoke -- --app "release/MoDex-1.2.0-win32-x64/MoDex.exe"   # 验收打包产物
 ```
 
 > CI：`.github/workflows/ci.yml` 在 `windows-latest` 上执行 `npm ci --ignore-scripts` → `npm run check` → `npm test`；
@@ -174,12 +180,16 @@ npm run smoke -- --app "release/MoDex-1.1.0-win32-x64/MoDex.exe"   # 验收打�
 2. 用隔离的 `--user-data` 启动应用，执行 `src/main/e2e.js` 中的端到端驱动；
 3. 验证初始化、文件树展开/点击打开、打开文档、Markdown 渲染（含 `app://file` 本地图片）、三种视图、深浅主题、
    全局快捷键、查找栏、编辑保存落地、右键菜单、侧栏 UI 新建文件、新建文件/文件夹、刷新、重命名、删除到回收站、
-   最小窗口布局、设置持久化、**AI 面板（本地 mock Responses 服务）**等 **176 项断言**（含多文件夹工作区、精简工具栏、
+   最小窗口布局、设置持久化、**AI 面板（本地 mock Responses 服务）**等 **196 项断言**（含多文件夹工作区、精简工具栏、
    单条导航栏与应用菜单、自动保存（切换 / 关闭 / **空闲 10 秒**）、7 套预览样式切换、AI 流式/停止/错误/历史/上下文、**外部修改自动重载与提示条**、
    **父目录改名后已打开文档的路径迁移**、**AI 指令与写回文档**：快捷卡片 / `/` 菜单 / 编辑器右键（不抢焦点）/ 自定义指令持久化 /
-   **编辑区审阅态**（原位 diff / 保留 / 撤销 / 重新生成）、**粘贴图片**：拦截 → 落盘 `assets/` → 光标处插入相对引用 → 预览加载 → Ctrl+Z 撤销）；
+   **编辑区审阅态**（原位 diff / 保留 / 撤销 / 重新生成）、**粘贴图片**：拦截 → 落盘 `assets/` → 光标处插入相对引用 → 预览加载 → Ctrl+Z 撤销、
+   **设置页专项**：齿轮 / `Ctrl+,` / 主题 / 默认视图 / 侧栏 / 字号 / 7 套样式卡 / 搜索跳转 / 快捷键与关于分区 / Esc 焦点还原 /
+   900×600 面板不溢出 / 旧 AI 设置与指令弹窗退役；**P1/P2 专项**：启动偏好持久化、编辑器字体 / Tab 4 空格实际生效 / 自动换行、
+   预览同步滚动与内容宽度、数据目录与最近记录、清空最近记录、快捷键录制（旧键失效 / 新键生效）与冲突拒绝、全部恢复默认、
+   设置备份导出 / 导入）；
 4. 第二阶段的关闭验证：再启动一次应用，打开文件 → 编辑 → 触发窗口关闭，断言**无保存询问**、进程正常退出且内容落盘；
-5. 把截图写入 `artifacts/e2e/screenshots/`（稳定副本在 `docs/screenshots/`），结果写入 `artifacts/e2e/results.json`，
+5. 把截图（**27 张**）写入 `artifacts/e2e/screenshots/`（稳定副本在 `docs/screenshots/`），结果写入 `artifacts/e2e/results.json`，
    两阶段全绿才返回 0。AI 部分通过 `--ai-base-url` 指向 `scripts/smoke.mjs` 启动的本地 mock 服务，不调用真实 API。
 
 ### 独立 QA 审计
@@ -191,8 +201,8 @@ npm run smoke -- --app "release/MoDex-1.1.0-win32-x64/MoDex.exe"   # 验收打�
 11 行内编辑竞态复验 + 16 微动效专项）；
 P0=0、P1=0；P2 中的「外部修改覆盖」「IPC 来源校验」「CSP 补全」「图片响应 CSP」「第二实例打开」已修复，
 其余 P2 为不阻塞的后续建议。*（报告中的「轻墨」为更名前名称，即本产品 MoDex。）*
-**v1.1 起的增量**（AI 生成参数、回收站失败中止、并发打开令牌、主进程安全模块单测、AI 指令与写回等）不在该快照内，
-当前单测已增至 **183 项**，以 `npm test` 与 git 历史为准。
+**v1.1 起的增量**（AI 生成参数、回收站失败中止、并发打开令牌、主进程安全模块单测、AI 指令与写回、统一设置页、设置页 P1/P2 偏好与快捷键自定义等）不在该快照内，
+当前单测已增至 **207 项**，以 `npm test` 与 git 历史为准。
 多文件夹、单条导航栏、自动保存、预览样式、AI 助手、微动效与安装包的验收见报告 §13/§14/§15/§16/§17/§18/§19；AI 实现契约见
 `docs/AI-PANEL-SPEC.md`，设计稿见 `docs/mockups/`；7 套预览样式的调研对比见 `docs/MARKDOWN-STYLE-GALLERY.md`。
 
@@ -207,8 +217,14 @@ P0=0、P1=0；P2 中的「外部修改覆盖」「IPC 来源校验」「CSP 补�
 | Ctrl+Shift+T | 切换主题 | Ctrl+= / - / 0 | 放大 / 缩小 / 重置字号 |
 | Ctrl+B | 加粗（编辑器内）/ 侧栏（编辑器外） | Ctrl+I | 斜体 |
 | Ctrl+K | 插入链接 | Tab / Shift+Tab | 缩进 / 反缩进 |
-| Ctrl+Shift+A | 打开 / 收起 AI 写作助手 | Esc | 关闭查找栏 / 菜单 / AI 面板 |
+| Ctrl+Shift+A | 打开 / 收起 AI 写作助手 | Esc | 关闭查找栏 / 菜单 / 设置 / AI 面板 |
 | `/`（AI 输入框内） | 唤起 AI 指令菜单（↑↓ 选择，Enter 执行） | Enter | 自动续写列表 |
+| Ctrl+, | 打开 / 关闭设置页 | — | — |
+
+> 上表为默认组合键。**除编辑器内置键位**（Ctrl+B / I / K、Ctrl+`、Ctrl+Z / Y / X / C / V / A、Tab、Enter 等）外，
+> 其余应用级快捷键均可在 **设置 → 快捷键** 自定义：点动作行的「录制」后按下新组合键即保存（Esc 取消），
+> 与保留键位或其它动作冲突时会提示并拒绝；支持单行「恢复默认」与顶部「全部恢复默认」。自定义只保存在本机
+>（`settings.shortcuts` 仅存与默认值不同的覆盖，由主进程清洗）。
 
 ## 目录结构
 
@@ -219,9 +235,11 @@ MoDex/
 ├── scripts/                启动器、端到端验收、便携版打包、图标生成
 ├── src/
 │   ├── main/               主进程：窗口/IPC/菜单/文件服务/状态存储/app 协议/端到端驱动
-│   │   └── ai/             AI 服务：provider 注册表 / Responses 客户端 / SSE 解析 / 会话与 Key 存储 / 指令契约
+│   │   ├── ai/             AI 服务：provider 注册表 / Responses 客户端 / SSE 解析 / 会话与 Key 存储 / 指令契约
+│   │   └── settings-shortcuts.js  快捷键覆盖清洗（action 白名单 / 组合规范化 / 保留键 / 冲突丢弃）
 │   ├── preload/            预加载：contextBridge 暴露 window.api（含 api.ai）
-│   └── renderer/           渲染层：原生 ES Modules（零构建），vendor 内置 markdown-it；js/ai-commands.js 为指令定义
+│   └── renderer/           渲染层：原生 ES Modules（零构建），vendor 内置 markdown-it；js/ai-commands.js 为指令定义，
+│                           js/settings.js 为设置页控制器，js/shortcuts.js 为快捷键默认表与录制逻辑，js/settings-backup.js 为设置备份纯函数
 └── tests/                  node:test 单元测试（含 QA 回归用例）
 ```
 
@@ -246,14 +264,16 @@ MoDex/
 - 文本上限 5 MB，仅支持 UTF-8 编码；保存会去掉原文件的 UTF-8 BOM（契约未要求字节级原样）；
 - 空闲自动保存固定为 10 秒、没有开关；未命名文档在空闲时不会自动另存为（只提示一次），需要 Ctrl+S 命名后才会自动保存；
 - 最近打开列表不自动清理已被外部删除的条目（点击时会提示失败）；
-- 便携版沿用 Electron 默认可执行文件图标（窗口/任务栏图标已为 MoDex）；
 - AI 助手为可选功能：v1 仅 DeepSeek 两个模型；不做图片/附件、联网搜索、会话导出（后续版本）；
 - AI 写回文档是**单次文本写入**：diff 按**行**对比（不做字符级 / 多文件 patch），任一侧超过 5000 行时不进审阅态、直接整体替换并提示；本期为「约定式 Agent」（单轮请求 + diff 推导），工具调用多轮回路预留接口未实现；
+- 设置页快捷键仅可自定义**应用级动作**（16 项），编辑器内置键位（Ctrl+Z / Y / X / C / V / A / B / I / K、Ctrl+`、Tab、Enter 等）为保留键、不可覆盖；设置备份只含可移植偏好（外观 / 编辑器 / 预览 / AI 生成参数 / 快捷键 / 自定义指令），**不含 API Key、会话、最近列表与已打开文件夹**；
+- 界面语言目前仅**简体中文**，多语言 / 英文界面需要全量 i18n，单独立项；**不提供自动更新 / 检查更新**（依赖代码签名与更新服务器，当前仍通过 GitHub Releases 手动更新）；
 - 便携版目录约 330 MB 中，Electron/Chromium 运行时占 99% 以上，应用自身代码与资源不足 1 MB。
 
 ## 工程说明
 
 - 渲染层零依赖、零构建：`src/renderer/vendor/markdown-it.min.js` 为内置第三方库（构建时从 `node_modules` 复制，仓库内固定资产），其余全部为原生 ES Module。
+- 设置页为纯原生 DOM/CSS 实现（`js/settings.js` + `index.html` 的 `#settings` + `styles.css` 设置页章节），无第三方依赖；P1 偏好复用既有 `saveSettings` IPC（仅扩展 `Settings` 字段与 `Bootstrap.paths.userData`），快捷键默认表 / 录制（`js/shortcuts.js` + `src/main/settings-shortcuts.js`）与设置备份（`js/settings-backup.js`）同样为纯原生、可单测的纯函数实现。
 - 主进程只依赖 Node 内置模块与 Electron，因此打包无需携带 `node_modules`。
 - 自定义协议 `app://bundle/` 提供 ES Module 与 CSP；`app://file/` 只代理图片扩展名，供预览本地图片。
 - 应用图标以 `assets/logo/modex-logo.svg` 为单一矢量源：`npm run icons` 用 sharp 生成多尺寸 ICO/PNG，`npm run package` 用 rcedit 把图标与产品版本信息写入 `MoDex.exe`；安装包/快捷方式使用该 exe 图标。

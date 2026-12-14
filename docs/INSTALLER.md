@@ -1,17 +1,17 @@
 # MoDex Windows 安装包
 
 > 除了绿色便携版，MoDex 现在可以生成标准 Windows 安装包（Inno Setup）。
-> 构建产物：`release/MoDex-<version>-setup.exe`（本版本 **98.4 MB**，含 MoDex Logo）。
-> **分发方式**：安装包与便携版通过 GitHub Releases 发布（仓库不提交二进制）；本版本 Release：<https://github.com/crispy-A/MoDex/releases/tag/v1.1.0>。
+> 构建产物：`release/MoDex-<version>-setup.exe`（本版本 **94.7 MB**，含 MoDex Logo）。
+> **分发方式**：安装包与便携版通过 GitHub Releases 发布（仓库不提交二进制）；本版本 Release：<https://github.com/crispy-A/MoDex/releases/tag/v1.2.0>。
 
-> **v1.1.0 复核（本次）**：静默安装 → 已安装 exe 两阶段 smoke **144/144 + 阶段二** → 静默卸载，安装目录清理干净。
+> **v1.2.0 复核（本次）**：静默安装 → 已安装 exe 两阶段 smoke **196/196 + 阶段二** → 静默卸载，安装目录清理干净。
 
 ![安装向导](installer/installer-wizard.png)
 
 ## 下载（GitHub Releases）
 
-- 安装包：`MoDex-1.1.0-setup.exe`（98.4 MB，SHA256 `0bb9c021408566aa12cad11b6668b7a3c05a62a67985b26c516fa51c305084f3`）
-- 便携版压缩包：`MoDex-1.1.0-win32-x64-portable.zip`（135.8 MB，SHA256 `087c21a0ac470fd3150848a1d406dfb773107d8d66e15d30d6507b437680b0bf`）
+- 安装包：`MoDex-1.2.0-setup.exe`（94.7 MB，SHA256 `0194ed4f202ec77cd4c2ab6b8aeffc8039a24f50c662d029feb15da9cd450188`）
+- 便携版压缩包：`MoDex-1.2.0-win32-x64-portable.zip`（132 MB，SHA256 `3f51d0a2f84f7a7a9fbf6df5460db4826e986d554a237de977b309bb5b38d796`）
 - 校验文件：两个 `.sha256` 与资产同页提供。
 
 ## 构建
@@ -25,7 +25,7 @@ npm run installer                       # 先打包便携版，再生成安装�
 npm run installer -- --skip-package     # 复用已有 portable 产物，快速重打安装包
 ```
 
-- 安装包：`release/MoDex-1.1.0-setup.exe`
+- 安装包：`release/MoDex-1.2.0-setup.exe`
 - 安装脚本：`installer/MoDex.iss`；构建脚本：`scripts/installer.mjs`
 - 中文安装界面：`installer/ChineseSimplified.isl`（Inno Setup 6.5+ 官方中文语言文件）
 - 若 `ISCC.exe` 不在默认路径，可设置环境变量 `INNO_SETUP_ISCC` 指向它。
@@ -36,7 +36,7 @@ npm run installer -- --skip-package     # 复用已有 portable 产物，快速�
 | --- | --- |
 | 安装范围 | **按用户安装**，默认目录 `%LOCALAPPDATA%\Programs\MoDex`，**不需要管理员权限**（安装页可改目录） |
 | 快捷方式 | 开始菜单「MoDex」；桌面快捷方式（可在安装页取消勾选） |
-| 卸载 | 标准卸载程序 `unins000.exe`，控制面板「应用和功能」可见「MoDex 1.0.0」；卸载前会尝试关闭正在运行的 MoDex |
+| 卸载 | 标准卸载程序 `unins000.exe`，控制面板「应用和功能」可见「MoDex」；卸载前会尝试关闭正在运行的 MoDex |
 | 升级 | 固定 AppId 覆盖安装/升级，保留原有安装目录与设置 |
 | 用户数据 | **卸载不删除** `%APPDATA%\MoDex`（设置、AI 会话、加密后的 API Key），重装后自动恢复 |
 | 运行 | 安装完成页可直接启动；静默安装不自动启动 |
@@ -45,7 +45,15 @@ npm run installer -- --skip-package     # 复用已有 portable 产物，快速�
 
 ## 验证记录
 
-### v1.1.0（本次）
+### v1.2.0（本次）
+
+- 静默安装：`MoDex-1.2.0-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<临时目录>` → 退出码 0；`MoDex.exe` 与 `unins000.exe` 存在。
+- **已安装 exe 两阶段 smoke**：`npm run smoke -- --app "<安装目录>\MoDex.exe"` → **196/196 + 阶段二通过**（与便携版一致）。
+- 静默卸载：退出码 0；安装目录清理干净；`%APPDATA%\MoDex` 用户数据保留。
+- 安装包 SHA256：`0194ed4f202ec77cd4c2ab6b8aeffc8039a24f50c662d029feb15da9cd450188`
+- 便携版 zip SHA256：`3f51d0a2f84f7a7a9fbf6df5460db4826e986d554a237de977b309bb5b38d796`
+
+### v1.1.0（历史）
 
 - 静默安装：`MoDex-1.1.0-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<临时目录>` → 退出码 0；`MoDex.exe` 与 `unins000.exe` 存在。
 - **已安装 exe 两阶段 smoke**：`npm run smoke -- --app "<安装目录>\MoDex.exe"` → **144/144 + 阶段二通过**（与便携版一致）。

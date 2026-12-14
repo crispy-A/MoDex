@@ -44,6 +44,8 @@ export function initEditor(ctx = {}) {
   let silent = false
   let syncing = false
   const find = { matches: [], index: -1, query: '' }
+  /** 设置页可调的 Tab 缩进宽度（2 / 4 空格；默认 2） */
+  const tabSize = () => (Number(ctx.getTabSize?.()) === 4 ? 4 : 2)
 
   // -------------------------------------------------------------------------
   // 基础读写与光标
@@ -136,30 +138,32 @@ export function initEditor(ctx = {}) {
     const end = textarea.selectionEnd
     const selection = value.slice(start, end)
     const lineStart = value.lastIndexOf('\n', start - 1) + 1
+    const size = tabSize()
 
     if (!shiftKey) {
       if (!selection.includes('\n')) {
-        insertTextAtSelection('  ')
+        insertTextAtSelection(' '.repeat(size))
         return
       }
       const nextBreak = value.indexOf('\n', end)
       const blockEnd = nextBreak < 0 ? value.length : nextBreak
       const block = value.slice(lineStart, blockEnd)
       const lines = block.split('\n')
-      const nextBlock = lines.map((line) => `  ${line}`).join('\n')
+      const indent = ' '.repeat(size)
+      const nextBlock = lines.map((line) => `${indent}${line}`).join('\n')
       replaceValue(
         value.slice(0, lineStart) + nextBlock + value.slice(blockEnd),
-        start + 2,
-        end + lines.length * 2
+        start + size,
+        end + lines.length * size
       )
       return
     }
 
-    // Shift+Tab：删除缩进，使缩进回到 2 的倍数
+    // Shift+Tab：删除缩进，使缩进回到 Tab 宽度的倍数
     if (!selection.includes('\n')) {
-      const indent = /^ */.exec(value.slice(lineStart))[0].length
-      if (indent === 0) return
-      const remove = indent % 2 === 0 ? Math.min(2, indent) : indent % 2
+      const indentCount = /^ */.exec(value.slice(lineStart))[0].length
+      if (indentCount === 0) return
+      const remove = indentCount % size === 0 ? Math.min(size, indentCount) : indentCount % size
       replaceValue(
         value.slice(0, lineStart) + value.slice(lineStart + remove),
         Math.max(lineStart, start - remove),
@@ -174,9 +178,9 @@ export function initEditor(ctx = {}) {
     let firstRemoved = 0
     let totalRemoved = 0
     const nextLines = lines.map((line, index) => {
-      const indent = /^ */.exec(line)[0].length
-      if (indent === 0) return line
-      const remove = indent % 2 === 0 ? Math.min(2, indent) : indent % 2
+      const indentCount = /^ */.exec(line)[0].length
+      if (indentCount === 0) return line
+      const remove = indentCount % size === 0 ? Math.min(size, indentCount) : indentCount % size
       if (index === 0) firstRemoved = remove
       totalRemoved += remove
       return line.slice(remove)
@@ -358,6 +362,12 @@ export function initEditor(ctx = {}) {
         syncing = false
       })
     })
+  }
+
+  /** 应用「自动换行」设置：关闭时 textarea 横向滚动，不改变文件内容 */
+  function applyWordWrap(enabled) {
+    const on = enabled !== false
+    textarea.setAttribute('wrap', on ? 'soft' : 'off')
   }
 
   // -------------------------------------------------------------------------
@@ -542,6 +552,7 @@ export function initEditor(ctx = {}) {
     isFindOpen: () => Boolean(findbar && !findbar.hidden),
     setScrollRatio,
     getScrollRatio,
+    applyWordWrap,
     getCursor: lineColumn,
     getFindInfo: () => ({ total: find.matches.length, index: find.index, query: find.query }),
   }

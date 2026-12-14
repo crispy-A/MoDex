@@ -11,6 +11,7 @@
 - 所有 `id`、`data-action`、`data-view`、`data-theme`、`data-sidebar`、`data-has-doc`、`data-has-root`、`data-path`、`data-type`、`data-expanded`、`data-menu-action`、`data-recent-path`。
 - `window.api` 调用、`window.__qm` 钩子、所有既有功能与信息（欢迎页三按钮 + 最近列表 + 提示行、状态栏五项、树操作、查找栏、右键菜单）。
 - 不新增按钮/菜单项/功能入口，不删除任何既有入口；不引入网络字体或位图资源。
+  *（v1.1+ 例外：按验收结论已在工具栏新增设置齿轮、帮助菜单新增「设置…」；入口现状与规格见 §13，其它位置仍遵守本约束。）*
 - 不复制 Codex/OpenAI 的商标、字标或图标资产；只借鉴**视觉语言**（单色、密度、排版、层级方式）。
 
 允许修改：`src/renderer/index.html`、`styles.css`、`src/renderer/js/**` 中的样式相关类名、内联 SVG、品牌字符串、`document.title`。
@@ -109,9 +110,12 @@
 ### 4.1 工具栏
 - 左侧品牌：14px 内联 SVG 单字标记 + 文本 **MoDex**（13px / 600 / letter-spacing -0.01em）→ 品牌与按钮之间 16px 间距。
 - 按钮：ghost 文本按钮，高 26px、padding 0 8px、圆角 5px、12.5px、`--muted`；hover 底部 `--hover` 且文字 `--text`；图标 14px。
-- 主操作（保存）不填充色，与其它按钮一致；不在工具栏引入新按钮。
+- 主操作（保存）不填充色，与其它按钮一致。**工具栏入口现状（v1.1+，e2e 断言同步）**：左组品牌/侧栏开关/应用菜单，
+  右组视图 tabs + 主题 + AI + 设置齿轮；`[data-action]` 共 **6 个**（`toggle-sidebar`、`view-edit|split|preview`、
+  `theme-toggle`、`open-settings`），AI 入口为 `data-ai-toggle`（不计入）。设置齿轮与主题/AI 图标同规格
+  （工具栏 ghost 图标按钮，`title="设置 (Ctrl+,)"`），是本轮唯一新增的工具栏按钮。
 - 视图切换：三个文本 tab，12.5px、`--muted`，激活项 `--text` + 底部 **1.5px** 实线（`inset 0 -1.5px 0 var(--text)`），不使用胶囊底色。
-- 右侧主题切换：14px 图标按钮，ghost。
+- 右侧图标组（主题 / AI / 设置）：14px 图标 ghost 按钮（按钮 26×26），颜色 `--muted`，hover `--text`；保持同一行、不换行。
 - 工具栏按钮一律无边框、无阴影。
 
 ### 4.2 侧栏 / 文件树
@@ -201,7 +205,7 @@
    整体呈单色、发丝线、紧凑精密质感，无渐变/彩色图标/大阴影；两种主题都清晰可读。
 3. 所有既有交互不变：树展开/行内新建/右键菜单、查找、视图切换、主题、快捷键、滚动同步、未保存提示。
 4. 最小窗口 900×600 无横向溢出；`#app` 的 `data-*` 状态同步。
-5. 不新增任何按钮或功能入口；不改动 `docs/CONTRACTS.md` 的接口。
+5. 不新增任何按钮或功能入口（已验收的设置齿轮与帮助菜单「设置…」除外，见 §13）；不改动 `docs/CONTRACTS.md` 的接口。
 
 ## 7. 落地与验收结果（本轮实现）
 
@@ -224,6 +228,7 @@
 - **侧栏底部**：`共 N 个文件夹`（10.5px 等宽 `--faint`，title 为当前激活根完整路径）。
 - **工具栏精简**：删除新建/打开文件/添加文件夹/保存/另存为 5 个按钮；只保留品牌、侧栏开关（左）
   与视图 tabs + 主题切换（右）。左右两组之间用弹性空隙，不引入新的分隔线或按钮。
+  *（v1.1+ 之后右组依次增加 AI 图标与设置齿轮，见 §11 / §13；工具栏现有 6 个 `[data-action]`。）*
 - 功能入口不减少：菜单、快捷键（Ctrl+N/O/S/Shift+S）、欢迎页三按钮、文件夹/文件右键菜单继续提供全部能力。
 - 验收新增截图：多文件夹展开（浅色）、根行右键菜单、精简工具栏、空侧栏。
 - 本轮验收结果：`npm test` 46/46、`npm run smoke` 83/83、打包 exe smoke 83/83；独立 QA 专项审计 18/18、无回归 100/100 + 23/23 + 17/17，P0=0、P1=0（详见 `docs/QA-REPORT.md` §13）。
@@ -238,7 +243,7 @@
   下拉打开时 `background: var(--active)` + `--text`。四个按钮之间 1px 间距，与品牌间隔 12px。
 - 下拉 `#app-menu`：与右键菜单完全同一视觉语言（`--elevated`、1px `--border-strong`、8px 圆角、
   `--shadow-menu`、4px padding、28px 项、图标 14px）；项右侧快捷键提示 10.5px 等宽 `--faint`、margin-left 24px。
-- 900×600 下菜单栏不换行、不溢出；视图 tabs 与主题切换仍在最右。
+- 900×600 下菜单栏不换行、不溢出；视图 tabs、主题、AI 图标与设置齿轮仍在最右。
 - 本轮验收结果：`npm test` 46/46、`npm run smoke` 92/92、打包 exe smoke 92/92；独立 QA 专项审计 24/24（含真实按键 Ctrl+S/Z/C/V/A、F12 回归）、无回归 100/100 + 23/23 + 17/17 + 18/18，P0=0、P1=0（详见 `docs/QA-REPORT.md` §14）。
 
 ## 10. 本轮扩展：预览样式选择（7 套内置）
@@ -260,16 +265,16 @@
 > 完整契约见 `docs/AI-PANEL-SPEC.md`；设计稿见 `docs/mockups/ai-panel-*.png`。
 
 - 布局：窗口 ≥1180px 时全高右栏（默认 360px，320–560 可拖拽，6px 拖拽条 + 1px 发丝线）；
-  <1180px 覆盖预览区（`#app[data-ai-overlay="true"]`）；收起为 40px rail（图标 + 新对话 + 历史 + 展开）。
+  <1180px 覆盖预览区（`#app[data-ai-overlay="true"]`）；收起为 40px rail（图标 + 新对话 + 历史）。侧条不提供独立展开按钮：点侧条顶部 AI 标识（可点击，`#ai-rail-mark`）、工具栏 AI 图标，或侧条内的新对话 / 历史即可展开。
 - Header 40px 与工具栏同高：AI 图标 + 「AI 写作助手」+ 模型 pill（`DeepSeek Flash ▾` / 模型菜单）+
   新对话 / 历史 / 设置 / 收起；图标 22px、`--faint`，hover 提升。
 - 消息区：用户消息右对齐浅气泡；AI 消息左对齐、无气泡，正文用独立 `.ai-markdown`（13px/1.7，
   不受「预览样式」影响），代码块等宽 12px + 复制；底部 11px 灰字 usage；思考过程折叠为「已深度思考 12s ›」。
 - 上下文栏：`当前文档 · 示例.md` chip + `约 247 字`；开关选中时 `--accent`，未打开文档时禁用。
 - 输入区：textarea 自动增高、Enter 发送 / Shift+Enter 换行；生成中发送变「停止生成」；错误卡片左缘 danger + 重试。
-- 设置弹窗：440px 居中卡片、遮罩、API Key 密码框（placeholder 为 maskedKey）、默认模型下拉、测试连接状态、
-  safeStorage 安全说明；保存并验证成功 toast「AI 已就绪」。
-- 默认关闭时应用与旧版视觉完全一致（工具栏仅多一个 22px AI 图标，不计入 data-action）。
+- 设置入口：AI 面板 header 齿轮深链统一设置页「AI 助手」分区（v1.1+ 起；旧 440px 居中设置弹窗已退役，
+  规格见 §13）。header 内「管理指令…」同样深链设置页「AI 指令」子页。
+- 默认关闭时应用与旧版视觉完全一致（工具栏右侧仅多 AI 图标与设置齿轮；AI 不计入 data-action）。
 - 验收：`npm test` 86/86、`npm run smoke` 141/141、打包 exe smoke、QA §17（独立复验；见 QA 报告）。
 
 ## 12. 微动效（交互流畅性）
@@ -282,7 +287,7 @@
 | AI 面板展开（dock） | 淡入（`qm-fade-in`） | 150ms |
 | AI 面板覆盖式抽屉（<1180） | 从右滑入 22px + 淡入（`qm-panel-slide`） | 180ms |
 | AI 消息出现 | 上移 4px + 淡入（`qm-msg-in`） | 140ms |
-| AI 设置弹窗 | 背景淡入 + 卡片上移 6px/0.985 缩放（`qm-modal-in`） | 120/150ms |
+| 设置页（统一设置面板） | 遮罩淡入 120ms + 面板上移 6px/0.992 缩放淡入（`settings-panel-in`）；行定位高亮 `settings-row-highlight` | 120/150ms、1.2s |
 | 查找栏 | 下滑 6px + 淡入（`qm-slide-down`） | 140ms |
 | 欢迎页 / 编辑器与预览 pane（视图切换时） | 淡入 | 160/130ms |
 | 侧栏显隐、AI 面板开合 | 网格列宽过渡（仅切换瞬间加 `is-layout-anim`，拖拽调宽不启用） | 190ms |
@@ -294,3 +299,47 @@
 - 不改布局结构、不引入 JS 动画库；避免对高频操作（拖拽调宽、滚动、输入）加过渡。
 - 验收：`node artifacts/anim-check.mjs` 6/6、QA 微动效专项 16/16（动画名/时长、布局过渡类清理、拖拽无迟滞、
   reduced-motion 降级、900×600 无溢出），e2e 141/141 + 阶段二、打包 exe 同，P0=0、P1=0（详见 `docs/QA-REPORT.md` §18）。
+
+## 13. 设置页（v1.1+）
+
+> 完整信息架构、字段映射与验收清单见 `docs/SETTINGS-PROPOSAL.md`（**§6 为详细布局与视觉规范**）与
+> `docs/mockups/settings-*.png` 设计稿；这里只沉淀与 Codex 设计语言对齐的视觉约束。
+
+- **复用令牌**：不新增颜色/字体/圆角；面板 `--elevated` + 1px `--border-strong` + `--shadow-menu` + 8–10px 圆角，
+  遮罩 `rgba(20,20,18,.34)`（深色 `rgba(0,0,0,.56)`）、不加模糊；排版沿用 UI 12.5px / 微标签 10px / `--mono-font`。
+- **尺寸**：面板 `min(1000px, calc(100vw - 48px))` × `min(664px, calc(100vh - 48px))`，最小高 420px；
+  左侧导航 **208px**（`--panel-soft` 底、右缘 1px `--border`）；内容头 **64px**；设置行最小高 **42px**；
+  行标签 12.5px、说明 10.5px `--muted`；分组微标签 **10px / 0.08em 字距**；底栏 46px（左「已自动保存」、右 Esc + 「完成」）。
+- **控件规格**：
+  - 分段控件（主题三态 / 默认视图 / 思考等级）：高 28px，容器 `--panel-soft` + 1px 边、激活项 `--panel` + `--border`；
+  - 开关（侧栏 / 附带当前文档）：30×17、圆角 9，开为 `--accent` 底 + 白钮；
+  - 步进器（正文字号 / 侧栏宽度）：−/＋ 26px、值等宽、单位 10.5px `--faint`，边界禁用；
+  - 下拉（上下文窗口 / 最大输出 / 指令作用域与去向）：原生 `<select>`，高 28px、1px `--border-strong`；
+  - 样式卡（7 套预览样式）：4 列网格、62px 真实渲染缩略图 + 名称行，激活 1px `--accent` + 勾选圆点；
+  - 模型卡（deepseek-flash / deepseek-v4-pro）：2 列，名称 12px/600 + 定位 10px + 元信息 9px 等宽；
+  - Key 掩码：等宽点号 `••••••••` + 状态 chip + 行内「配置密钥 / 测试连接 / 清除密钥」，明文永不回显；
+  - 搜索：导航顶部 28px 输入框，结果按分区分组，选中行以 `is-highlight` 轻微高亮定位。
+- **P1 新增行（沿用既有控件规格）**：
+  - 通用 › **启动** 分组：恢复文件夹开关（`#settings-restore-folders`，settings-switch 规格）+「启动时打开」下拉（原生
+    `<select>`，欢迎页 / 上次打开的文件）；
+  - 编辑 › **文字 / 输入**：编辑器字体分段（等宽 / 系统，同主题分段控件规格）+ Tab 宽度分段（2 / 4 空格）+ 自动换行开关；
+    `#app[data-editor-font="system"]` 时编辑区与 AI 审阅层改用系统 UI 字体，`#app[data-word-wrap="off"]` 时 textarea 横向滚动、
+    不改变文件内容；
+  - 预览 › **阅读** 分组：同步滚动开关 + 内容宽度下拉（舒适 680 / 宽松 820 / 全宽）；正文最大宽度由 CSS 变量
+    `--preview-max-width` 控制（680px / 820px / 100%），只作用于预览区，不改变源文件。
+- **P2 快捷键自定义（设置页 › 快捷键）**：分组标题 10px / 0.08em 微标签、行最小高 34px 发丝线分隔；每行 = 动作名 +
+  当前组合 `<kbd>`（等宽 9.5px）+ ghost「录制」按钮 + 行内「恢复默认」链接；顶部设置行右侧「全部恢复默认」。
+  录制态 `.settings-shortcut-row.is-recording` 以 `--accent-soft` 铺底、录制按钮 `.is-recording` 用 accent 文字与边框；
+  冲突 / 保存反馈走 `settings-status-text`（不改控件规格）。≤980px 时快捷键行换行排布、按钮组右对齐。
+- **P2 本机数据 / 设置备份（关于与数据）**：沿用 `settings-kv-row`——数据目录（等宽路径 + 「打开目录」）、最近记录
+  （摘要 + 「清空记录」）、设置备份（导出「复制 JSON」/ 导入「导入文件 · 从剪贴板导入」+ 状态等宽值）；不新增颜色或控件规格。
+- **窄窗口**：≤1100px 面板撑满视口 -40px；**≤980px 设置行改为上下排布**（控件换行、导航收窄 184px、样式卡 3 列）；
+  **≤760px 左侧导航隐藏**、内容单栏、样式卡 2 列；900×600 下不横向溢出、底栏可用。
+- **动效**：打开时遮罩淡入 120ms + 面板 150ms 上移 6px/0.992 淡入；`prefers-reduced-motion: reduce` 下面板/遮罩/行高亮
+  动画全部关闭；不做逐行入场与骨架屏。
+- **旧表面退役**：`#ai-settings`（AI 设置弹窗）与 `#ai-commands`（指令管理弹窗）的 DOM、`qm-modal-in` 动画与打开逻辑已删除，
+  AI 面板齿轮 / 管理指令按钮改为深链设置页；原「键盘快捷键 / 关于 MoDex」原生对话框改为设置页对应分区。
+- 设计图：`docs/mockups/settings-general-light.png` / `settings-editor-light.png` / `settings-preview-light.png` /
+  `settings-ai-dark.png` / `settings-shortcuts-light.png` / `settings-about-light.png`；e2e 实拍
+  `docs/screenshots/24-settings-ai.png`、`25-settings-general.png`（已含「启动」分区）、`26-settings-ai-dark.png`、
+  `27-settings-commands.png`。
