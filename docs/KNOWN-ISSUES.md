@@ -1,7 +1,8 @@
 # MoDex 已知问题与未解决事项（KNOWN-ISSUES）
 
 > **盘点日期**：2026-12-17
-> **代码基线**：`v1.3.0` 发布提交（`release: v1.3.0（实时渲染模式 + 预览选区写回 + 发布校验）`；见 git tag `v1.3.0`）
+> **代码基线**：`v1.3.0` 发布提交 `8272940`（tag `v1.3.0`，`release: v1.3.0（实时渲染模式 + 预览选区写回 + 发布校验）`）；发布后归档文档提交见 git log
+> **CI / Release**：GitHub Actions CI run `50085092719` success；<https://github.com/crispy-A/MoDex/releases/tag/v1.3.0>（4 个资产已上传，setup / zip digest 与本地 SHA256 一致）
 > **验证基线**：`npm test` 283/283；`npm run check` 86/86；`npm run check:live` 通过（bundle 284.8 KB）；`npm run smoke` 239/239 + 阶段二通过（源码 / 便携版 / 已安装 exe 均通过）；`npm run screenshots:check` 通过（28 张现行截图 + `SHA256SUMS.txt`）；`git diff --check` 通过
 > **定位**：README「已知限制」面向用户描述产品边界；`docs/QA-REPORT.md` 是 v1.0.0 历史审计快照；本文件是**工程侧未解决问题、技术债与后续改进项的唯一汇总**，用于排期、发版前检查与后续审计。
 > **行号说明**：证据中的 `文件:行号` 基于上述代码基线；后续改动后可能漂移，请按函数名/关键字定位。
@@ -33,12 +34,11 @@
 | 文档 | README/CONTRACTS/AI-PANEL-SPEC/RENDERER-SPEC/SAVE-SPEC/AUTOSAVE-SPEC/SETTINGS-PROPOSAL/MULTI-FOLDER-SPEC/APP-MENUBAR-SPEC/QA-REPORT 口径对齐；截图 29/28 口径；`.acl-recovery/` 忽略；本文件 | `git log` / 本文件 |
 | 截图同步与校验 | 28 张现行 E2E 截图同步到 `docs/screenshots/`（保留历史 `24-ai-settings.png`），逐一核对 SHA256 并写入 `docs/screenshots/SHA256SUMS.txt`；新增 `npm run screenshots:sync` / `screenshots:check` 与发版 checklist 步骤；修复 KI-DOC-01 | `scripts/sync-screenshots.mjs`、`docs/screenshots/SHA256SUMS.txt`、README「截图口径」 |
 | v1.3.0 发布资产 | 版本 1.2.0 → 1.3.0；重建便携版（331.7 MB / 134 文件）、安装包（94.8 MB）、zip（132.1 MB）与 `.sha256`；便携版与已安装 exe 两阶段 smoke 均 239/239 + 阶段二；静默安装/卸载复验（安装后 335.9 MB / 136 文件）；更新 README / INSTALLER / RELEASE NOTES；修复 KI-REL-01 | `docs/INSTALLER.md`、`docs/RELEASE-NOTES-v1.3.0.md`、release 资产哈希 |
+| v1.3.0 推送与发布 | main / release/v1.3.0 / tag v1.3.0 指向发布提交 `8272940`；CI run `50085092719` success；GitHub Release v1.3.0 创建并上传 4 个资产，逐项核对 state / size / digest；修复 KI-REL-02 | GitHub Release v1.3.0、CI run、`PROJECT-INFO.local.md` §12 |
 
 ## 2. 发版前待办（P1）
 
-- **KI-REL-02｜v1.3.0 发布提交已本地提交，待推送与 CI 验证**（P1，未解决）
-  现象：v1.3.0 修复与发版准备已本地提交（见 `git log`；单测 283、check 86、源码 / 便携版 / 已安装 exe smoke 均 239/239 + 阶段二，截图校验通过）；尚未推送，远端与 CI 记录仍是 `d1e7b4d`，GitHub Release `v1.3.0` 尚未创建。按约定推送只在用户明确说明时执行；本轮已获明确授权，待推送与发版后关闭。`2026-12-01.md` 仍为本地残留（见 KI-ENG-03）。
-  建议：推送 main / release/v1.3.0 / tag `v1.3.0`，确认 CI 与 GitHub Release 后更新 PROJECT-INFO 并关闭本条目；不要误加 `2026-12-01.md` / `未命名.md` / `.acl-recovery/`。
+当前无未解决 P1 条目：v1.3.0 发布资产、推送 / CI 与截图同步均已完成（见 §1 与 `docs/INSTALLER.md`）。
 
 ## 3. 未解决问题 · P2（下一轮优先）
 
