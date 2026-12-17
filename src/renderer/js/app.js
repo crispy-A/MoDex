@@ -17,10 +17,16 @@ import {
   copyText,
   normalizeFontSize,
   isSameOrInside,
-  isAbsolutePath,
   normalizeForCompare,
   rebasePath,
   collectImageFiles,
+  hasImageItem,
+  normalizeOpenFolders,
+  resolveStartupRoots,
+  isShortcutAllowedInSettings,
+  resolveExternalChangeAction,
+  keepFocusOnMousedown,
+  MAX_ROOT_FOLDERS,
 } from './util.js'
 import { icons } from './icons.js'
 import { initEditor } from './editor.js'
@@ -30,6 +36,11 @@ import { initAiPanel } from './ai-panel.js'
 import { initSettings } from './settings.js'
 import { resolveShortcutAction, resolveShortcuts } from './shortcuts.js'
 import { createLoadGuard } from './load-guard.js'
+import { createEditorProxy } from './editor-proxy.js'
+import { createFindBar } from './find-bar.js'
+import { createLiveEditor } from '../vendor/live-editor.bundle.js'
+import { parseMarkdown, renderMarkdownTokens } from './markdown.js'
+import { processMarkdownImages } from './markdown-images.js'
 import {
   CONTEXT_WINDOW_IDS,
   REASONING_EFFORTS,
@@ -71,8 +82,7 @@ const DEFAULT_SETTINGS = {
   previewWidth: 'comfortable',
   shortcuts: {},
 }
-const MAX_ROOTS = 12
-const VIEW_NAMES = { edit: '编辑', split: '分栏', preview: '预览' }
+const VIEW_NAMES = { edit: '编辑', split: '分栏', preview: '预览', live: '实时' }
 const SPLIT_STORAGE_KEY = 'qm:splitRatio'
 const DOM_ACTIONS = {
   'toggle-sidebar': 'view:toggle-sidebar',
@@ -167,6 +177,7 @@ const APP_MENU_DEFS = [
       { label: '编辑模式', hint: 'Ctrl+1', action: 'view:edit' },
       { label: '分栏模式', hint: 'Ctrl+2', action: 'view:split' },
       { label: '预览模式', hint: 'Ctrl+3', action: 'view:preview' },
+      { label: '实时渲染', hint: 'Ctrl+4', action: 'view:live' },
       { separator: true },
       { label: '显示/隐藏侧栏', hint: 'Ctrl+Shift+E', action: 'view:toggle-sidebar' },
       { label: '切换浅色/深色主题', hint: 'Ctrl+Shift+T', action: 'view:theme-toggle' },
@@ -212,6 +223,9 @@ const state = {
 const ui = {}
 let appEl = null
 let editor = null
+let textEditor = null
+let liveEditor = null
+let findBar = null
 let preview = null
 let tree = null
 let toast = null
@@ -236,6 +250,12 @@ let saveStatus = 'idle'
 /** 保存单飞：同一文档同时只有一个保存在飞，期间的新编辑合并到下一轮 */
 let saveChain = null
 let saveAgain = false
+/** 保存进行中收到的外部变更（只保留当前文档的最新事件）：saveChain 结束后统一重放 */
+let pendingFileChange = null
+/** pendingFileChange 的递增序号：冲突解决时区分「解决前已存在」与「解决期间新到」的事件 */
+let pendingFileChangeSeq = 0
+/** 最近自己保存写出的版本哈希：重放外部变更时用于过滤自身写入事件，避免误报 */
+const selfWrittenHashes = new Set()
 /** 外部变更提示条状态：{ kind: 'changed'|'deleted', version } */
 let fileChange = null
 const ready = new Promise((resolve) => {
@@ -379,11 +399,45 @@ function applyViewMode() {
 
 function setViewMode(mode, { persist = true } = {}) {
   if (!VIEW_NAMES[mode]) return
+  if (mode === 'live' && !liveEditor) {
+    toast?.error?.('实时渲染不可用')
+    return
+  }
+  const previous = state.viewMode
+  if (previous === mode) {
+    applyViewMode()
+    if (mode !== 'edit' && mode !== 'live') renderPreview(true)
+    if (persist) persistSettings({ viewMode: mode })
+    return
+  }
+  const active = document.activeElement
+  const wasEditorFocused = Boolean(
+    active && (active.id === 'editor' || (active instanceof Element && active.closest('#live-editor')))
+  )
+  // 跨编辑器切换时先保存当前选区偏移（两种编辑器的选区都是源码偏移，可直接换算）
+  const selection =
+    previous === 'live'
+      ? liveEditor?.getSelection?.() || null
+      : textEditor?.getSelection?.() || null
+
   state.viewMode = mode
   applyViewMode()
-  // 从编辑模式切回时补一次渲染（编辑模式下输入不解析预览）
-  if (mode !== 'edit') renderPreview(true)
+
+  if (previous === 'live' && mode !== 'live') {
+    textEditor?.setContent?.(state.doc?.content ?? '')
+    if (selection) textEditor?.selectRange?.(selection.start, selection.end, { scroll: false })
+  } else if (mode === 'live') {
+    // 第一次进入实时模式时把当前文档同步给实时编辑器；之后内容通过 onContentChange 保持同步
+    const content = state.doc?.content ?? textEditor?.getContent?.() ?? ''
+    liveEditor?.setContent?.(content)
+    if (selection) liveEditor?.selectRange?.(selection.start, selection.end, { scroll: false })
+  }
+
+  // 从编辑 / 实时模式切回时补一次预览渲染（这两种模式下输入不解析预览）
+  if (mode !== 'edit' && mode !== 'live') renderPreview(true)
   if (persist) persistSettings({ viewMode: mode })
+  if (wasEditorFocused) (mode === 'live' ? liveEditor : textEditor)?.focus?.()
+  if (mode === 'live') liveEditor?.requestMeasure?.()
 }
 
 function applySidebar() {
@@ -460,7 +514,8 @@ function applyEditorTabSize() {
 function applyWordWrap() {
   const enabled = Boolean(state.settings.wordWrap)
   if (appEl) appEl.dataset.wordWrap = enabled ? 'on' : 'off'
-  editor?.applyWordWrap?.(enabled)
+  textEditor?.applyWordWrap?.(enabled)
+  liveEditor?.applyWordWrap?.(enabled)
 }
 
 /** 预览正文宽度：舒适 680 / 宽松 820 / 全宽 100% */
@@ -584,20 +639,7 @@ function applySettings() {
   applyPreviewWidth()
 }
 
-/** 规范化持久化的根文件夹列表：绝对路径、去重（大小写不敏感）、最多 12 个 */
-function normalizeOpenFolders(list) {
-  const result = []
-  if (!Array.isArray(list)) return result
-  for (const raw of list) {
-    if (typeof raw !== 'string') continue
-    const path = raw.trim()
-    if (!path || !isAbsolutePath(path)) continue
-    if (result.some((item) => normalizeForCompare(item) === normalizeForCompare(path))) continue
-    result.push(path)
-    if (result.length >= MAX_ROOTS) break
-  }
-  return result
-}
+// normalizeOpenFolders 已抽到 util.js（与启动恢复计划共用，便于单测）
 
 // ---------------------------------------------------------------------------
 // 设置持久化（合并 300ms 内的修改）
@@ -622,13 +664,18 @@ function persistSettings(patch) {
   settingsPage?.refresh?.()
 }
 
-/** 设置备份导入：主进程按 Settings 契约清洗后应用，再同步外观 / 面板 / 设置页 */
-async function applyImportedSettings(patch, commands) {
+/**
+ * 设置备份导入：主进程按 Settings 契约清洗后应用，再同步外观 / 面板 / 设置页。
+ * commands 为 null 表示备份未包含自定义 AI 指令（例如裸 settings 对象），保留现有指令；
+ * 显式数组（含空数组）才覆盖保存（空数组 = 清空）。
+ */
+async function applyImportedSettings(patch, commands = null) {
   const saved = await api.saveSettings(patch && typeof patch === 'object' ? patch : {})
   if (saved && typeof saved === 'object') Object.assign(state.settings, saved)
   applySettings()
   applyWordWrap()
   aiPanel?.syncSettings?.()
+  // 仅当备份显式提供指令数组时覆盖；未提供（null）时保持现有自定义指令不变
   if (Array.isArray(commands)) await saveAiCommands(commands)
   settingsPage?.refresh?.()
   return state.settings
@@ -775,8 +822,8 @@ const scheduleAutoSave = debounce(async () => {
 
 function renderPreview(force = false) {
   if (!preview) return
-  // 编辑模式看不到预览：先把解析推迟到切回分栏/预览时（force=true），长文档输入更流畅
-  if (!force && state.viewMode === 'edit') return
+  // 编辑 / 实时渲染模式看不到预览：先把解析推迟到切回分栏/预览时（force=true），长文档输入更流畅
+  if (!force && (state.viewMode === 'edit' || state.viewMode === 'live')) return
   preview.render(state.doc ? state.doc.content : '')
 }
 
@@ -787,6 +834,7 @@ function handleContentChange(text) {
   syncDirty()
   scheduleAnalysis()
   scheduleAutoSave()
+  if (findBar?.isOpen?.()) findBar.refresh?.()
 }
 
 function applyDocument({
@@ -797,6 +845,8 @@ function applyDocument({
   markDirty = false,
 } = {}) {
   const text = String(content ?? '')
+  // 切换 / 强制重载文档：上一份文档保存期间暂存的外部变更作废
+  pendingFileChange = null
   state.doc = {
     path: path || null,
     fileName: path ? api.basename(path) : '未命名.md',
@@ -814,6 +864,7 @@ function applyDocument({
   // 审阅态是针对「发送时那篇文档」的，切换文档即失效
   aiPanel?.discardReview?.()
   editor?.setContent(text)
+  if (editor?.isFindOpen?.()) editor.closeFind()
   preview?.setBaseDir(path ? api.dirname(path) : null)
   renderPreview()
   tree?.setCurrentFile(path || null)
@@ -826,6 +877,8 @@ function applyDocument({
 }
 
 function resetToWelcome() {
+  // 关闭文档：当前文档保存期间暂存的外部变更作废
+  pendingFileChange = null
   state.doc = null
   state.wordCount = 0
   saveStatus = 'idle'
@@ -835,6 +888,7 @@ function resetToWelcome() {
   aiPanel?.discardReview?.()
   reportDirty(false)
   editor?.setContent('')
+  if (editor?.isFindOpen?.()) editor.closeFind()
   preview?.setBaseDir(null)
   renderPreview()
   tree?.setCurrentFile(null)
@@ -846,24 +900,24 @@ function resetToWelcome() {
 /**
  * 提供给 AI 面板的当前文档上下文（文件名 / 全文 / 选区 / 字数 / 选区位置）。
  * 选区来源有两种：
- * - 编辑器 textarea 的选区（编辑 / 分栏模式）：带 start/end，可供「替换选区」定位
+ * - 当前编辑器（textarea 或实时渲染 CM6）的选区（编辑 / 分栏 / 实时模式）：
+ *   带源码 start/end，可供「替换选区」定位
  * - 预览区的鼠标选区（预览模式，textarea 隐藏时）：只能取到文本，selectionFrom='preview'，
  *   这种选区没有 textarea 偏移，回答后不提供「替换选区」，只有插入 / 追加
  */
 function getAiDocumentContext() {
-  const textarea = $('#editor')
-  const editorVisible = state.viewMode !== 'preview'
-  const selectionStart = state.doc && textarea ? textarea.selectionStart : 0
-  const selectionEnd = state.doc && textarea ? textarea.selectionEnd : 0
-  let selectionText = state.doc && textarea ? textarea.value.slice(selectionStart, selectionEnd) : ''
-  let selectionFrom = 'editor'
-  if (state.doc && !editorVisible) {
-    // 预览模式：textarea 的选区是历史值，以预览区实际选中的文本为准
+  const selection = state.doc && editor ? editor.getSelection?.() : null
+  let selectionStart = Number.isInteger(selection?.start) ? selection.start : null
+  let selectionEnd = Number.isInteger(selection?.end) ? selection.end : null
+  let selectionText = String(selection?.text || '')
+  let selectionFrom = selectionText ? 'editor' : 'none'
+  if (state.doc && state.viewMode === 'preview') {
+    // 预览模式：编辑器选区是历史值，以预览区实际选中的文本为准
     const live = readPreviewSelection()
     selectionText = live
+    selectionStart = null
+    selectionEnd = null
     selectionFrom = live ? 'preview' : 'none'
-  } else if (!selectionText) {
-    selectionFrom = 'none'
   }
   return {
     fileName: state.doc?.fileName || '',
@@ -1247,7 +1301,7 @@ function removeRoot(path) {
 /** 文件树根变化回调：同步 app 状态、监听与持久化 */
 function handleRootsChange(payload = {}) {
   const rootFolders = Array.isArray(payload.rootFolders)
-    ? payload.rootFolders.slice(0, MAX_ROOTS)
+    ? payload.rootFolders.slice(0, MAX_ROOT_FOLDERS)
     : []
   const activeFolder = payload.activeFolder || null
   state.rootFolders = rootFolders
@@ -1263,6 +1317,20 @@ function handleRootsChange(payload = {}) {
     // 兼容既有 lastFolder（用于未命名文档的默认保存目录）
     lastFolder: activeFolder || rootFolders[0] || null,
   })
+}
+
+/**
+ * 清空运行时的根文件夹状态（不修改 settings.openFolders / activeFolder 持久值）。
+ * 启动时没有可恢复的根：applySettings 已把持久化列表写进 state，但侧栏树实际为空；
+ * 这里让 state、data-has-root、刷新按钮禁用态与主进程监听都回到「无根」状态，
+ * 保证 __qm.getState 与侧栏一致，同时保留持久值以便用户以后重新开启「启动时恢复上次文件夹」。
+ */
+function clearRuntimeRootFolders() {
+  state.rootFolders = []
+  state.activeFolder = null
+  if (appEl) appEl.dataset.hasRoot = 'false'
+  syncRootsWatcher([])
+  syncDisabledStates()
 }
 
 /** 通知主进程为全部根建立监听（兼容尚未更新的旧 preload） */
@@ -1312,6 +1380,7 @@ function suggestedSavePath() {
 /**
  * 保存当前文档。同一时刻只允许一个保存循环在飞；保存期间的新编辑合并到下一轮，
  * 避免「旧请求晚完成 → 覆盖新内容/假已保存」。
+ * 保存链结束后统一重放保存期间暂存的外部变更（见 handleExternalFileChange）。
  */
 async function saveDocument({ silent = false } = {}) {
   if (!state.doc) return false
@@ -1328,10 +1397,22 @@ async function saveDocument({ silent = false } = {}) {
     } while (ok && saveAgain)
     saveAgain = false
     return ok
-  })().finally(() => {
+  })().finally(async () => {
     saveChain = null
+    // 保存链彻底结束后再重放暂存的外部变更（冲突处理 / 自身写入都已有结论）
+    await replayPendingFileChange()
   })
   return saveChain
+}
+
+/** 记录自己保存写出的版本哈希（保留最近 20 个）：重放外部变更时过滤自身写入事件 */
+function rememberSelfWrite(version) {
+  const hash = version && typeof version.hash === 'string' ? version.hash : ''
+  if (!hash) return
+  selfWrittenHashes.add(hash)
+  while (selfWrittenHashes.size > 20) {
+    selfWrittenHashes.delete(selfWrittenHashes.values().next().value)
+  }
 }
 
 async function runSaveLoop({ silent = false } = {}) {
@@ -1367,6 +1448,7 @@ async function runSaveLoop({ silent = false } = {}) {
 
     if (state.doc !== doc) return true
     doc.baseVersion = result.version
+    rememberSelfWrite(result.version)
     if (doc.content === content) {
       doc.savedContent = content
       saveStatus = 'idle'
@@ -1387,23 +1469,55 @@ function setSaveStatus(status) {
 }
 
 async function handleSaveConflict(result, doc, { silent = false } = {}) {
+  // 冲突处理期间暂存的外部事件：只在用户明确解决（覆盖 / 重建 / 另存 / 重载）后清除，
+  // 取消或失败时保留给保存链结束后重放（展示提示条）；处理期间新到的事件（序号已变）也会保留。
+  const capturePending = () => ({ pending: pendingFileChange, seq: pendingFileChangeSeq })
+  const settleConflictPending = (mark) => {
+    if (state.doc !== doc) return
+    // 解决前已存在的 pending 被本次写入 / 另存覆盖，清掉；若期间又收到新事件则保留给重放
+    if (pendingFileChange === mark.pending && pendingFileChangeSeq === mark.seq) {
+      pendingFileChange = null
+    }
+    // 已由用户确认覆盖 / 重建 / 另存：旧的「磁盘已修改 / 已删除」提示条不再成立
+    hideFileChangeBar()
+  }
   try {
     if (result.reason === 'deleted') {
       const choice = await api.confirmFileDeleted(doc.fileName)
-      if (choice === 'recreate') return forceSaveDocument(doc, { silent })
-      if (choice === 'save-as') return saveDocumentAs({ silent })
+      if (choice === 'recreate') {
+        const mark = capturePending()
+        const ok = await forceSaveDocument(doc, { silent })
+        if (ok) settleConflictPending(mark)
+        return ok
+      }
+      if (choice === 'save-as') {
+        const mark = capturePending()
+        const ok = await saveDocumentAs({ silent })
+        if (ok) settleConflictPending(mark)
+        return ok
+      }
       saveStatus = 'idle'
       syncDirty()
       return false
     }
 
     const choice = await api.confirmFileConflict(doc.fileName)
-    if (choice === 'overwrite') return forceSaveDocument(doc, { silent })
+    if (choice === 'overwrite') {
+      const mark = capturePending()
+      const ok = await forceSaveDocument(doc, { silent })
+      if (ok) settleConflictPending(mark)
+      return ok
+    }
     if (choice === 'reload') {
       await loadFilePath(doc.path, { force: true })
       return false
     }
-    if (choice === 'save-as') return saveDocumentAs({ silent })
+    if (choice === 'save-as') {
+      const mark = capturePending()
+      const ok = await saveDocumentAs({ silent })
+      if (ok) settleConflictPending(mark)
+      return ok
+    }
     saveStatus = 'idle'
     syncDirty()
     return false
@@ -1437,6 +1551,7 @@ async function forceSaveDocument(doc, { silent = false } = {}) {
   }
   if (state.doc !== doc) return true
   doc.baseVersion = result.version
+  rememberSelfWrite(result.version)
   if (doc.content === content) {
     doc.savedContent = content
     saveStatus = 'idle'
@@ -1487,10 +1602,15 @@ async function saveDocumentAs({ silent = false } = {}) {
     doc.path = newPath
     doc.fileName = api.basename(newPath)
     doc.baseVersion = result.version
+    rememberSelfWrite(result.version)
     preview?.setBaseDir(api.dirname(newPath))
+    liveEditor?.refresh?.()
     if (doc.content === content) {
       doc.savedContent = content
     }
+    // 当前文档已换到新路径：旧路径保存期间暂存的外部变更作废，旧的变更提示条也不再适用
+    pendingFileChange = null
+    hideFileChangeBar()
     saveStatus = 'idle'
     syncDirty()
     tree?.setCurrentFile(newPath)
@@ -1545,29 +1665,93 @@ async function reloadExternalFile(doc) {
   hideFileChangeBar()
 }
 
+/** 记录保存期间收到的外部变更（只保留当前文档的最新事件）：saveChain 结束后统一重放 */
+function rememberPendingFileChange(payload) {
+  pendingFileChange = { ...payload }
+  pendingFileChangeSeq += 1
+}
+
+/** 保存链结束后重放暂存的外部变更（仅当前文档；切换 / 关闭文档时 pending 已清空） */
+async function replayPendingFileChange() {
+  try {
+    while (pendingFileChange && !saveChain) {
+      const pending = pendingFileChange
+      pendingFileChange = null
+      const doc = state.doc
+      if (!doc || !doc.path || !pending || !pending.path) continue
+      if (normalizeForCompare(doc.path) !== normalizeForCompare(pending.path)) continue
+      await applyExternalFileChange(pending, doc, { replayed: true })
+    }
+  } catch (error) {
+    console.warn('[MoDex] 重放外部文件变更失败', error)
+  }
+}
+
+/**
+ * 处理（或重放）一条外部文件变更：
+ * - 保存期间收到的事件先由 handleExternalFileChange 暂存，保存链结束后以 replayed=true 重放；
+ * - 重放 deleted 时先用 api.pathInfo 复核文件是否存在：若保存已把它重新写出，则按「已修改（无版本）」
+ *   处理（干净文档重载、脏文档提示条），避免误报「已从磁盘删除」；
+ * - 常规决策（自身写入 / 基准版本 / 干净或脏文档）交给纯函数 resolveExternalChangeAction。
+ */
+async function applyExternalFileChange(payload, doc, { replayed = false } = {}) {
+  if (!doc || !doc.path || !payload || !payload.path) return
+  if (state.doc !== doc) return
+  if (normalizeForCompare(doc.path) !== normalizeForCompare(payload.path)) return
+
+  const kind = payload.kind === 'deleted' ? 'deleted' : 'changed'
+  let version = payload.version || null
+  let exists = null
+  if (kind === 'deleted' && replayed) {
+    let info = null
+    try {
+      info = await api.pathInfo?.(payload.path)
+    } catch (error) {
+      console.warn('[MoDex] 重放外部删除事件时检查文件存在性失败', error)
+    }
+    if (state.doc !== doc) return
+    if (saveChain) {
+      // 复核期间又开始了新的保存：留给新的保存链结束后重放（不覆盖已更新的 pending）
+      if (!pendingFileChange) rememberPendingFileChange(payload)
+      return
+    }
+    exists = Boolean(info && info.ok && info.exists)
+    if (exists) version = null
+  }
+
+  const action = resolveExternalChangeAction(
+    { kind, version },
+    { dirty: doc.dirty, baseVersionHash: doc.baseVersion?.hash || '' },
+    { exists, selfWrittenHashes }
+  )
+  if (action === 'deleted') {
+    showFileChangeBar('deleted', null)
+    return
+  }
+  if (action === 'hide') {
+    hideFileChangeBar()
+    return
+  }
+  if (action === 'reload') {
+    await reloadExternalFile(doc)
+    return
+  }
+  showFileChangeBar('changed', version)
+}
+
 function handleExternalFileChange(payload = {}) {
   const doc = state.doc
   if (!doc || !doc.path || !payload.path) return
   if (normalizeForCompare(doc.path) !== normalizeForCompare(payload.path)) return
-  // 保存进行中由主进程的迟到校验负责冲突，避免这里抢先替换文档
-  if (saveChain) return
-
-  if (payload.kind === 'deleted') {
-    showFileChangeBar('deleted', null)
+  // 保存进行中：主进程按哈希去重后不会补发，这里先记下，等保存链结束后统一重放；
+  // 真正的版本冲突 / 文件被删仍由主进程的迟到校验在保存中返回 CONFLICT 处理，不会在这里抢先改文档。
+  if (saveChain) {
+    rememberPendingFileChange(payload)
     return
   }
-
-  const version = payload.version
-  if (version && doc.baseVersion && version.hash === doc.baseVersion.hash) {
-    hideFileChangeBar()
-    return
-  }
-
-  if (!doc.dirty) {
-    void reloadExternalFile(doc)
-    return
-  }
-  showFileChangeBar('changed', version)
+  void applyExternalFileChange(payload, doc).catch((error) => {
+    console.warn('[MoDex] 处理外部文件变更失败', error)
+  })
 }
 
 async function onFileChangeBarClick(event) {
@@ -1647,6 +1831,7 @@ function handleRenamed(oldPath, newPath, name) {
         state.doc.fileName = name || api.basename(nextPath)
       }
       preview?.setBaseDir(api.dirname(nextPath))
+      liveEditor?.refresh?.()
       updateDocUi()
       tree?.setCurrentFile(nextPath)
       syncActiveFileWatch(nextPath)
@@ -1905,9 +2090,47 @@ function onAppSubmenuClick(event) {
   selectPreviewStyle(style)
 }
 
+function activeElementInside(selector) {
+  const active = document.activeElement
+  return active instanceof Element ? Boolean(active.closest(selector)) : false
+}
+
+/**
+ * 编辑类命令按焦点所在编辑面分发：
+ * - 实时渲染编辑器：走 CodeMirror 自己的撤销 / 重做 / 全选；
+ * - textarea 编辑器：走 textarea 控制器（保留原生撤销栈）；
+ * - 其它输入框：回退 document.execCommand，保持原有原生编辑行为。
+ */
+function performEditCommand(command) {
+  if (command !== 'undo' && command !== 'redo' && command !== 'selectAll') return false
+  if (activeElementInside('#live-editor') && liveEditor) {
+    if (command === 'undo') return Boolean(liveEditor.undo?.())
+    if (command === 'redo') return Boolean(liveEditor.redo?.())
+    return Boolean(liveEditor.selectAll?.())
+  }
+  const active = document.activeElement
+  if (active && active.id === 'editor' && textEditor) {
+    if (command === 'undo') return Boolean(textEditor.undo?.())
+    if (command === 'redo') return Boolean(textEditor.redo?.())
+    return Boolean(textEditor.selectAll?.())
+  }
+  try {
+    return document.execCommand(command)
+  } catch {
+    return false
+  }
+}
+
 /** 原生 role / 窗口类命令统一走 IPC；旧 preload 下做编辑命令兜底 */
 async function runMenuCommand(command) {
   try {
+    if (
+      (command === 'undo' || command === 'redo' || command === 'selectAll') &&
+      (activeElementInside('#live-editor') || activeElementInside('#editor'))
+    ) {
+      performEditCommand(command)
+      return
+    }
     if (typeof api?.runMenuCommand === 'function') {
       const result = await api.runMenuCommand(command)
       if (result && result.ok === false) toast?.error('菜单命令执行失败')
@@ -1978,6 +2201,9 @@ function onGlobalKeydown(event) {
   const mod = event.ctrlKey || event.metaKey
   if (!mod) {
     if (event.key === 'Escape') {
+      // 设置页打开时 Esc 由 settings.js 的 window capture 统一处理（清空搜索 / 返回 / 关闭），
+      // 这里直接返回，避免一次按键同时关掉后台浮层或与设置页重复响应。
+      if (settingsPage?.isOpen?.()) return
       if (appMenuOpenKind) {
         closeAppMenu()
         // Esc 关闭不参与「pointerdown 先关、click 不重开」的防抖窗口，允许立即重新打开
@@ -2003,16 +2229,24 @@ function onGlobalKeydown(event) {
     return
   }
   const active = document.activeElement
-  const editorFocused = Boolean(active && active.id === 'editor')
+  const activeElement = active instanceof Element ? active : null
+  const inTextEditor = Boolean(active && active.id === 'editor')
+  const inLiveEditor = Boolean(activeElement && activeElement.closest('#live-editor'))
+  const editorFocused = inTextEditor || inLiveEditor
   const inputLike =
     event.target instanceof Element &&
     (event.target.tagName === 'INPUT' ||
       (event.target.tagName === 'TEXTAREA' && !editorFocused) ||
-      event.target.isContentEditable)
+      (event.target.isContentEditable && !inLiveEditor))
 
   // 快捷键映射来自默认表 + 用户在设置页的覆盖（P2，见 shortcuts.js）
   const shortcutMap = resolveShortcuts(state.settings.shortcuts)
   const action = resolveShortcutAction(shortcutMap, event)
+
+  // 设置页是模态层：只放行「打开 / 关闭设置」（app:settings）；其余应用级动作（含用户自定义组合）
+  // 直接返回，且不 preventDefault，保留 Ctrl+C / Ctrl+V / Ctrl+Z 等默认编辑行为。
+  // settings.js 的 capture 已对其余 Ctrl/Meta 组合 stopPropagation，这里是事件直接派发到 window 时的兜底。
+  if (settingsPage?.isOpen?.() && !isShortcutAllowedInSettings(action)) return
 
   // 查找栏 / 行内输入框内只放行安全的全局动作（保存 / 打开 / 新建 / AI / 设置）
   if (inputLike) {
@@ -2058,6 +2292,10 @@ const ACTION_HANDLERS = {
   'view:edit': () => setViewMode('edit'),
   'view:split': () => setViewMode('split'),
   'view:preview': () => setViewMode('preview'),
+  'view:live': () => setViewMode('live'),
+  'edit:undo': () => performEditCommand('undo'),
+  'edit:redo': () => performEditCommand('redo'),
+  'edit:select-all': () => performEditCommand('selectAll'),
   'view:toggle-sidebar': toggleSidebar,
   'view:theme-toggle': toggleTheme,
   'view:zoom-in': () => zoomFont(1),
@@ -2186,6 +2424,10 @@ function wireEvents() {
   // 滚动时选区位置变化：先隐藏浮动按钮，等下一次 mouseup / 键盘操作再重新定位
   editorInput?.addEventListener('scroll', () => aiPanel?.updateSelectionAction?.(null, { hide: true }))
   previewPane?.addEventListener('scroll', () => aiPanel?.updateSelectionAction?.(null, { hide: true }))
+  // 实时渲染编辑器的滚动发生在内部 cm-scroller 上，用捕获阶段监听；右键菜单与选区上下文刷新
+  const liveHost = $('#live-editor')
+  liveHost?.addEventListener('scroll', () => aiPanel?.updateSelectionAction?.(null, { hide: true }), true)
+  liveHost?.addEventListener('contextmenu', openEditorContextMenu)
   // 编辑器右键：原生编辑命令 + AI 指令（textarea 默认菜单替换为自绘，与侧栏/应用菜单一致）
   editorInput?.addEventListener('contextmenu', openEditorContextMenu)
   // 拖文件到编辑器之外（预览 / 侧栏 / 空白处）：阻止 Chromium 默认的「导航到文件」，
@@ -2197,7 +2439,7 @@ function wireEvents() {
     if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes('Files')) return
     event.preventDefault()
     const target = event.target instanceof Element ? event.target : null
-    if (target?.closest('#editor')) return // 编辑器自己处理
+    if (target?.closest('#editor, #live-editor')) return // 编辑器自己处理
     const files = collectImageFiles(event.dataTransfer)
     if (files.length && state.doc) void handleImagesPasted(files, null)
   })
@@ -2211,8 +2453,60 @@ function wireEvents() {
   }
 }
 
+function initLiveEditorController() {
+  const host = $('#live-editor')
+  if (!host) throw new Error('缺少 #live-editor 元素')
+  return createLiveEditor({
+    parent: host,
+    initialContent: '',
+    markdown: { parse: parseMarkdown, renderTokens: renderMarkdownTokens },
+    processHtml: (container) =>
+      processMarkdownImages(container, {
+        baseDir: state.doc?.path ? safeDirname(state.doc.path) : null,
+        api,
+      }),
+    collectImageFiles,
+    hasImageItem,
+    getTabSize: () => (Number(state.settings.tabSize) === 4 ? 4 : 2),
+    getWordWrap: () => state.settings.wordWrap !== false,
+    onContentChange: (text) => handleContentChange(text),
+    onCursorChange: (line, column) => {
+      if (ui.statusPos) ui.statusPos.textContent = `行 ${line}, 列 ${column}`
+      scheduleAiContextRefresh()
+    },
+    onImagesPasted: (images, target) => {
+      void handleImagesPasted(images, target)
+    },
+  })
+}
+
 function initModules() {
-  editor = initEditor(ctx)
+  textEditor = initEditor(ctx)
+  try {
+    liveEditor = initLiveEditorController()
+  } catch (error) {
+    console.error('[MoDex] 实时渲染编辑器初始化失败', error)
+    liveEditor = null
+  }
+  if (state.viewMode === 'live' && !liveEditor) {
+    state.viewMode = 'split'
+    applyViewMode()
+  }
+  findBar = createFindBar({
+    getText: () => state.doc?.content ?? '',
+    getSelection: () => editor?.getSelection?.() || textEditor?.getSelection?.() || { start: 0, end: 0, text: '' },
+    selectRange: (start, end, options) => editor?.selectRange?.(start, end, options),
+    focusEditor: () => editor?.focus?.(),
+  })
+  editor = createEditorProxy({
+    getActive: () => (state.viewMode === 'live' && liveEditor ? liveEditor : textEditor),
+    overrides: {
+      openFind: () => findBar?.open(),
+      closeFind: () => findBar?.close(),
+      isFindOpen: () => Boolean(findBar?.isOpen?.()),
+      getFindInfo: () => findBar?.getInfo?.(),
+    },
+  })
   preview = initPreview(ctx)
   tree = initTree(ctx)
 }
@@ -2277,8 +2571,6 @@ async function boot() {
   fillStaticIcons()
   toast = createToastSystem($('#toasts'))
   menus = createContextMenu($('#context-menu'))
-  // 右键菜单项不抢焦点：点击「剪切 / 复制 / 粘贴」时编辑器需保持焦点，否则原生命令会落到按钮上
-  $('#context-menu')?.addEventListener('mousedown', (event) => event.preventDefault())
   appMenus = createContextMenu($('#app-menu'), {
     onClose: () => handleAppMenuClosed(),
     // 二级面板属于菜单内部，点击/操作时父菜单保持打开
@@ -2293,6 +2585,15 @@ async function boot() {
       if (item.menuKey === 'preview-style') openAppSubmenu(row)
     },
   })
+  // 右键菜单、应用菜单、二级面板与工具栏入口都不抢焦点：点击「撤销 / 复制 / 全选」等编辑命令时
+  // 编辑器必须保持 activeElement，否则原生命令会落到按钮上（与既有右键菜单行为一致）。
+  // 只阻止 mousedown 的默认焦点转移，不阻止 pointerdown / click，菜单开关与外部点击关闭不受影响。
+  keepFocusOnMousedown([
+    $('#context-menu'),
+    $('#app-menu'),
+    $('#app-submenu'),
+    ...$$('[data-app-menu]'),
+  ])
   if (!api || typeof api.bootstrap !== 'function') {
     throw new Error('window.api 未注入，请确认 preload 已加载')
   }
@@ -2328,6 +2629,8 @@ async function boot() {
     persistSettings,
     getSettings: () => state.settings,
     getDocumentContext: getAiDocumentContext,
+    getEditorSelectionRect: () =>
+      state.viewMode === 'live' ? liveEditor?.getSelectionRect?.() || null : null,
     applyAiResult,
     undoEditor: () => editor?.undo?.(),
     // 旧 AI 设置弹窗已迁移到设置页：面板内所有「设置」入口走深链
@@ -2371,13 +2674,17 @@ async function boot() {
   })
   const initial = info?.initial || {}
   // 多根恢复：设置页「启动时恢复此前打开的文件夹」可关闭；命令行 initial.root 始终优先于欢迎页
-  const restoredRoots = state.settings.restoreFoldersOnStartup
-    ? normalizeOpenFolders(state.settings.openFolders)
-    : []
-  if (restoredRoots.length > 0) {
-    await replaceRoots(restoredRoots, state.settings.activeFolder)
-  } else if (initial.root) {
-    await openRoot(initial.root)
+  const startup = resolveStartupRoots(state.settings, initial.root)
+  if (startup.mode === 'restore') {
+    await replaceRoots(startup.roots, startup.active)
+  } else if (startup.mode === 'initial') {
+    // initial.root 仍按命令行参数打开；失败时清掉 applySettings 写入的持久化运行时根，保持侧栏 / getState 一致
+    const opened = await openRoot(startup.initialRoot)
+    if (!opened) clearRuntimeRootFolders()
+  } else {
+    // 未恢复任何根（关闭了启动恢复且无 initial.root）：applySettings 已把持久化 openFolders 写入 state，
+    // 但侧栏树实际为空；清空运行时状态并同步 UI / 监听，settings.openFolders 持久值保留以便以后重新开启。
+    clearRuntimeRootFolders()
   }
   if (initial.file) {
     await loadFilePath(initial.file, { force: true })
@@ -2456,6 +2763,13 @@ if (typeof window !== 'undefined') {
     },
     async setPreviewStyle(style) {
       selectPreviewStyle(style, { notify: false })
+    },
+    /** 测试钩子：设置当前编辑器选区（textarea / 实时渲染共用源码偏移） */
+    async setSelection(start, end = start) {
+      editor?.selectRange?.(start, end, { scroll: false })
+    },
+    async focusEditor() {
+      editor?.focus?.()
     },
     async save() {
       await saveDocument({ silent: true })

@@ -3,10 +3,18 @@
  *
  * 把「用户明确要求 AI 改文档」这件事收口为一个可替换的接口：
  *
- *   agent.edit({ instruction, scope, selection }) → 审阅态（review）
+ *   agent.edit({ instruction, mode, contextScope }) → 审阅态（review）
  *
- * 本期实现是「约定式 Agent」：单轮请求 → 模型输出完整新文 → diffLines 推导 hunks →
- * 用户在编辑区直接审阅（保留 / 撤销 / 重做）。
+ * 写回语义：「scope = 附带内容；apply = 回答去向」。
+ * - mode='replace'  ：回答是选区的新文本，diff 以选区为原文；keep 用 applyAiResult('replace', …, 选区 target)
+ * - mode='insert'   ：回答插入到光标处（有选区时插到选区末尾），diff 以整篇文档为原文；keep 写回整篇
+ * - mode='append'   ：回答追加到文末，diff 以整篇文档为原文；keep 写回整篇
+ * - mode='document' ：回答是完整新文，diff 以整篇文档为原文；keep 写回整篇
+ * 任何写回类指令都先进入审阅态（保留 / 撤销 / 重新生成），由用户确认后才写回文档。
+ *
+ * 本期实现是「约定式 Agent」：单轮请求 → 模型输出 → composeEditedText 合成修改后文本 →
+ * diffLines 推导 hunks → 用户在编辑区直接审阅（保留 / 撤销 / 重做）。
+ * 超过行数上限（diffLines 返回 null）时不静默整段替换，而是进入 status:'oversize' 的显式确认态。
  *
  * 预留「真 Agent（工具调用）」接口：将来把 request 换成带 tools 的多轮回路、
  * 把 parse 换成解析 function_call 参数，edit / 审阅态 / 应用逻辑都不用动。
@@ -18,22 +26,34 @@
 import { $, el } from './util.js'
 import { icons } from './icons.js'
 import { diffLines } from './diff.js'
-import { applyHunks, looksTruncated } from './ai-apply.js'
+import {
+  DEFAULT_REVIEW_LINES,
+  applyHunks,
+  composeEditedText,
+  resolveReviewOutcome,
+} from './ai-apply.js'
 import { stripAnswerChatter, stripOuterFence } from './ai-commands.js'
 
-/** 任一侧超过此行数不进审阅态（直接走整段替换并提示） */
-const MAX_REVIEW_LINES = 5000
-/** 审阅层每块显示的上下文行数 */
-const REVIEW_CONTEXT = 3
+/** 任一侧超过此行数不逐块对比（diffLines 返回 null → status:'oversize' 显式确认） */
+const MAX_REVIEW_LINES = DEFAULT_REVIEW_LINES
+/** 写回去向 → 审阅层作用域标签（e2e 依赖：replace=选中内容、document=全文） */
+const REVIEW_SCOPE_LABELS = Object.freeze({
+  replace: '选中内容',
+  document: '全文',
+  append: '追加到文末',
+  insert: '插入到光标',
+})
+const EDIT_MODES = Object.freeze(['replace', 'insert', 'append', 'document'])
+const CONTEXT_SCOPES = Object.freeze(['selection', 'document', 'none'])
 
 /**
  * @param {{
- *   request: (input: { instruction: string, scope: 'selection'|'document', text: string, path: string|null, redoOf?: string|null }) => Promise<{ ok: boolean, text: string, error?: { message: string } }>,
+ *   request: (input: { instruction: string, mode: 'replace'|'insert'|'append'|'document', contextScope: 'selection'|'document'|'none', text: string, contextText: string|null, path: string|null, target: object, redoOf?: string|null }) => Promise<{ ok: boolean, text?: string, status?: string, error?: { code?: string, message: string } }>,
  *   applyEdits: (payload: { mode: 'replace'|'document', text: string, target: object }) => { ok: boolean, reason?: string },
  *   undo: () => void,
  *   toast: { show?: Function },
- *   getSelection: () => { start: number, end: number, text: string },
- *   getDocument: () => { content: string, path: string|null },
+ *   getSelection: () => { start: number|null, end: number|null, text: string },
+ *   getDocument: () => { content: string, path: string|null, fileName?: string, hasDocument?: boolean },
  * }} deps
  */
 export function createAiAgent(deps = {}) {
@@ -54,36 +74,70 @@ export function createAiAgent(deps = {}) {
 
   /**
    * 发起一次编辑请求并进入审阅态。
-   * @param {{ instruction: string, scope: 'selection'|'document', redoOf?: string|null, onStart?: () => void }} intent
+   * @param {{ instruction: string, mode?: 'replace'|'insert'|'append'|'document', contextScope?: 'selection'|'document'|'none', redoOf?: string|null, onStart?: () => void }} intent
    * @returns {Promise<{ ok: boolean, reason?: string }>}
    */
-  async function edit(intent) {
+  async function edit(intent = {}) {
     if (typeof deps.request !== 'function') return { ok: false, reason: 'AI 功能未就绪' }
     if (typeof deps.applyEdits !== 'function') return { ok: false, reason: '当前版本不支持写回文档' }
+    const mode = EDIT_MODES.includes(intent.mode) ? intent.mode : 'replace'
+    const contextScope = CONTEXT_SCOPES.includes(intent.contextScope) ? intent.contextScope : 'selection'
     const doc = deps.getDocument?.() || { content: '', path: null }
-    const selection = deps.getSelection?.() || { start: 0, end: 0, text: '' }
-    const scope = intent.scope === 'document' ? 'document' : 'selection'
-    if (scope === 'selection' && !selection.text.trim()) {
-      toast.show('请先在文档中选中文字', 'info')
-      return { ok: false }
+    const selection = deps.getSelection?.() || { start: null, end: null, text: '' }
+    const content = String(doc.content || '')
+    const selectionText = String(selection.text || '')
+    const hasSelection = selectionText.trim().length > 0
+    const hasDocument =
+      typeof doc.hasDocument === 'boolean' ? doc.hasDocument : Boolean(doc.fileName || doc.path || content)
+
+    if (mode === 'replace') {
+      if (!hasSelection) {
+        toast.show('请先在编辑器中选中要替换的文字', 'info')
+        return { ok: false, reason: '请先在编辑器中选中要替换的文字' }
+      }
+      // 预览区选区只有文本、没有 textarea 偏移：无法安全定位替换范围
+      if (!Number.isInteger(selection.start) || !Number.isInteger(selection.end)) {
+        toast.show('当前选区不支持替换，请在编辑器中选中文字后再试', 'info')
+        return { ok: false, reason: '当前选区不支持替换' }
+      }
+    } else if (!hasDocument) {
+      toast.show('请先打开或新建一个文档', 'info')
+      return { ok: false, reason: '请先打开或新建一个文档' }
     }
 
     // 新请求替换旧审阅态
     discard({ silent: true })
     const token = ++requestToken
-    const original = scope === 'document' ? String(doc.content || '') : String(selection.text || '')
+    // 原文：replace 以选区为原文；insert / append / document 以整篇文档为原文
+    const original = mode === 'replace' ? selectionText : content
     const target =
-      scope === 'document'
-        ? { path: doc.path || null }
-        : { start: selection.start, end: selection.end, text: selection.text, path: doc.path || null }
+      mode === 'replace'
+        ? { start: selection.start, end: selection.end, text: selectionText, path: doc.path || null }
+        : { path: doc.path || null }
+    // 插入位置：有选区时插到选区末尾；否则光标位置；预览区选区没有偏移时兜底到文末
+    const caret = Number.isInteger(selection.end)
+      ? selection.end
+      : Number.isInteger(selection.start)
+        ? selection.start
+        : content.length
+    let position = null
+    if (mode === 'insert') {
+      position = hasSelection && Number.isInteger(selection.end) ? selection.end : caret
+    }
+    // 随请求附带的上下文（由 contextScope 决定，与原文/去向解耦）：
+    // document→整篇；selection→选区；none→不带
+    const contextText =
+      contextScope === 'document' ? content : contextScope === 'selection' ? selectionText : null
 
     review = {
       token,
-      scope,
+      mode,
+      contextScope,
       instruction: intent.instruction,
       redoOf: intent.redoOf || null,
       original,
       target,
+      position,
       modified: '',
       hunks: [],
       selected: new Set(),
@@ -93,40 +147,87 @@ export function createAiAgent(deps = {}) {
     render()
     intent.onStart?.()
 
-    const result = await deps.request({
-      instruction: intent.instruction,
-      scope,
-      text: original,
-      path: doc.path || null,
-      redoOf: intent.redoOf || null,
-    })
+    let result
+    try {
+      result = await deps.request({
+        instruction: intent.instruction,
+        mode,
+        contextScope,
+        text: original,
+        contextText,
+        path: doc.path || null,
+        target,
+        redoOf: intent.redoOf || null,
+      })
+    } catch (error) {
+      result = { ok: false, error: { code: 'UNKNOWN', message: error?.message || '请求失败' } }
+    }
     if (!review || review.token !== token) return { ok: false, reason: '已被新的请求替代' }
     if (!result || !result.ok) {
-      const reason = result?.error?.message || '请求失败'
+      const code = result?.error?.code
+      const cancelled = code === 'CANCELLED' || result?.status === 'cancelled'
+      const reason = result?.error?.message || (cancelled ? '已停止生成，未写回文档' : '请求失败')
       discard({ silent: true })
-      toast.show(reason, 'error')
+      toast.show(reason, cancelled ? 'info' : 'error')
       return { ok: false, reason }
     }
-    review.modified = scope === 'document' ? stripOuterFence(result.text) : stripAnswerChatter(result.text)
-    const diff = diffLines(review.original, review.modified)
-    if (!diff) {
-      // 超过行数上限：不进审阅态，直接整体替换并提示（保持可用）；同样先退出审阅态再写回
-      const fallbackText = review.modified
+
+    // 剥壳：全文模式只剥整体围栏（保留首尾空行）；片段模式剥围栏与客套
+    const reply = mode === 'document' ? stripOuterFence(result.text) : stripAnswerChatter(result.text)
+    // 空回答（剥壳后只剩空白）不进入审阅态：不 toast 成功、不改文档
+    const composed = composeEditedText({ mode, original, position: position ?? 0, reply })
+    if (!composed.ok) {
       discard({ silent: true })
-      const applied = deps.applyEdits({ mode: scope === 'document' ? 'document' : 'replace', text: fallbackText, target })
-      if (applied?.ok) toast.show('文档过长，未提供预览，已直接替换 · Ctrl+Z 可撤销', 'success')
-      else toast.show(applied?.reason || '写入文档失败', 'error')
-      return { ok: Boolean(applied?.ok) }
+      toast.show(composed.error, 'error')
+      return { ok: false, reason: composed.error }
     }
-    review.hunks = diff.hunks
-    review.selected = new Set(diff.hunks.map((_, index) => index))
-    review.warning = looksTruncated(review.original, review.modified)
-      ? '模型返回的内容明显短于原文，可能省略了部分内容，请逐块确认。'
-      : ''
-    review.status = diff.hunks.length ? 'ready' : 'empty'
+    review.modified = composed.modified
+
+    // 超过行数上限时 diffLines 返回 null：进入 oversize 显式确认态，绝不静默整段替换
+    const diff = diffLines(review.original, review.modified, { maxLines: MAX_REVIEW_LINES })
+    const outcome = resolveReviewOutcome({
+      mode,
+      original: review.original,
+      modified: review.modified,
+      diff,
+      maxLines: MAX_REVIEW_LINES,
+    })
+    review.hunks = diff ? diff.hunks : []
+    review.selected = new Set(review.hunks.map((_, index) => index))
+    review.warning = outcome.warning
+    review.status = outcome.status
     render()
     if (review.status === 'empty') toast.show('没有检测到改动', 'info')
     return { ok: true }
+  }
+
+  /** 写回审阅结果（保留 / 直接替换共用）：replace 走选区替换，其余写回整篇文档 */
+  function applyReviewResult(text, hunkCount, { direct = false } = {}) {
+    if (!review) return
+    const snapshot = review
+    const applyMode = snapshot.mode === 'replace' ? 'replace' : 'document'
+    // 先退出审阅态让 textarea 恢复可见 / 可聚焦：写回走 execCommand，需要焦点与撤销栈，
+    // 元素处于 visibility:hidden 时 focus() 会失败并退化成 setRangeText（不进撤销栈）。
+    // 写回失败时恢复审阅态，用户可以调整勾选后再试。
+    discard({ silent: true })
+    const result = deps.applyEdits({ mode: applyMode, text, target: snapshot.target })
+    if (result?.ok) {
+      const message = direct ? directReplaceToast(snapshot.mode) : `已应用 ${hunkCount} 处修改 · Ctrl+Z 可撤销`
+      toast.show(message, 'success', {
+        action: typeof deps.undo === 'function' ? { label: '撤销', onClick: () => deps.undo() } : undefined,
+      })
+      return
+    }
+    review = { ...snapshot, token: ++requestToken }
+    render()
+    toast.show(result?.reason || '写入文档失败', 'error')
+  }
+
+  function directReplaceToast(mode) {
+    if (mode === 'replace') return '已直接替换选中内容 · Ctrl+Z 可撤销'
+    if (mode === 'append') return '已直接追加到文末 · Ctrl+Z 可撤销'
+    if (mode === 'insert') return '已直接插入到光标 · Ctrl+Z 可撤销'
+    return '已直接替换整篇文档 · Ctrl+Z 可撤销'
   }
 
   /** 保留选中的修改：写回文档并退出审阅态 */
@@ -138,24 +239,13 @@ export function createAiAgent(deps = {}) {
       return
     }
     const finalText = applyHunks(review.original, hunks)
-    const mode = review.scope === 'document' ? 'document' : 'replace'
-    const target = review.target
-    // 先退出审阅态让 textarea 恢复可见 / 可聚焦：写回走 execCommand，需要焦点与撤销栈，
-    // 元素处于 visibility:hidden 时 focus() 会失败并退化成 setRangeText（不进撤销栈）。
-    // 写回失败时恢复审阅态，用户可以调整勾选后再试。
-    const snapshot = review
-    discard({ silent: true })
-    const result = deps.applyEdits({ mode, text: finalText, target })
-    if (result?.ok) {
-      const count = hunks.length
-      toast.show(`已应用 ${count} 处修改 · Ctrl+Z 可撤销`, 'success', {
-        action: typeof deps.undo === 'function' ? { label: '撤销', onClick: () => deps.undo() } : undefined,
-      })
-    } else {
-      review = { ...snapshot, token: ++requestToken }
-      render()
-      toast.show(result?.reason || '写入文档失败', 'error')
-    }
+    applyReviewResult(finalText, hunks.length)
+  }
+
+  /** 长文降级态：用户明确点击「直接替换」才写回（不再逐块对比，Ctrl+Z 可撤销） */
+  function replaceDirect() {
+    if (!review || review.status !== 'oversize') return
+    applyReviewResult(review.modified, 0, { direct: true })
   }
 
   /** 撤销：恢复原文，退出审阅态 */
@@ -167,11 +257,11 @@ export function createAiAgent(deps = {}) {
     if (!silent) toast.show('已撤销本次修改', 'info')
   }
 
-  /** 重做：同一选区 + 同一指令再请求一次 */
+  /** 重做：同一指令 + 同一去向 / 上下文作用域再请求一次 */
   function redo() {
     if (!review) return
-    const { instruction, scope, original } = review
-    void edit({ instruction, scope, redoOf: original })
+    const { instruction, mode, contextScope, original } = review
+    void edit({ instruction, mode, contextScope, redoOf: original })
   }
 
   function toggleHunk(index) {
@@ -189,34 +279,55 @@ export function createAiAgent(deps = {}) {
     if (!layer) return
     const pane = $('#editor-pane')
     const editor = $('#editor')
+    const liveEditorHost = $('#live-editor')
     if (!review) {
       layer.hidden = true
       layer.replaceChildren()
+      delete layer.dataset.reviewStatus
+      delete layer.dataset.reviewMode
       if (editor) editor.removeAttribute('data-locked')
+      liveEditorHost?.removeAttribute('data-locked')
       pane?.removeAttribute('data-reviewing')
       document.getElementById('app')?.removeAttribute('data-ai-reviewing')
       return
     }
     layer.hidden = false
+    layer.dataset.reviewStatus = review.status
+    layer.dataset.reviewMode = review.mode
     if (editor) editor.setAttribute('data-locked', 'true')
+    liveEditorHost?.setAttribute('data-locked', 'true')
+    // 实时编辑器隐藏进审阅态时主动失焦，避免它继续接收键盘输入
+    if (liveEditorHost) {
+      const active = document.activeElement
+      if (active instanceof Element && active.closest('#live-editor')) active.blur()
+    }
     pane?.setAttribute('data-reviewing', 'true')
     document.getElementById('app')?.setAttribute('data-ai-reviewing', 'true')
     layer.replaceChildren()
 
     // ---- 状态条 ----
+    const title =
+      review.status === 'loading'
+        ? '正在生成修改…'
+        : review.status === 'empty'
+          ? '没有检测到改动'
+          : review.status === 'oversize'
+            ? '文档过长，无法逐块对比'
+            : `AI 建议修改 ${review.hunks.length} 处`
     const head = el('div', { className: 'ai-review-head' })
     head.append(
       el('span', { className: 'ai-review-icon', html: icons.ai, 'aria-hidden': 'true' }),
+      el('span', { className: 'ai-review-title', text: title }),
       el('span', {
-        className: 'ai-review-title',
-        text: review.status === 'loading' ? '正在生成修改…' : review.status === 'empty' ? '没有检测到改动' : `AI 建议修改 ${review.hunks.length} 处`,
-      }),
-      el('span', { className: 'ai-review-scope', text: review.scope === 'document' ? '全文' : '选中内容' })
+        className: 'ai-review-scope',
+        dataset: { reviewMode: review.mode },
+        text: REVIEW_SCOPE_LABELS[review.mode] || '选中内容',
+      })
     )
     layer.append(head)
 
     if (review.warning) {
-      layer.append(el('p', { className: 'ai-review-warning', text: review.warning }))
+      layer.append(el('p', { className: 'ai-review-warning', dataset: { reviewWarning: '' }, text: review.warning }))
     }
 
     if (review.status === 'loading') {
@@ -273,6 +384,19 @@ export function createAiAgent(deps = {}) {
       const redoBtn = el('button', { type: 'button', className: 'ai-btn ai-btn-ghost', dataset: { reviewAction: 'redo' }, text: '重新生成' })
       bar.append(el('span', { className: 'ai-review-hint', text: 'Esc 撤销' }), redoBtn, discardBtn, keepBtn)
       layer.append(bar)
+    } else if (review.status === 'oversize') {
+      // 长文降级：不逐块对比，只有用户点「直接替换」才写回
+      const bar = el('div', { className: 'ai-review-bar', role: 'toolbar', 'aria-label': 'AI 修改操作' })
+      const redoBtn = el('button', { type: 'button', className: 'ai-btn ai-btn-ghost', dataset: { reviewAction: 'redo' }, text: '重新生成' })
+      const discardBtn = el('button', { type: 'button', className: 'ai-btn ai-btn-ghost', dataset: { reviewAction: 'discard' }, text: '撤销' })
+      const replaceBtn = el('button', {
+        type: 'button',
+        className: 'ai-btn ai-btn-primary',
+        dataset: { reviewAction: 'replace' },
+        text: '直接替换',
+      })
+      bar.append(el('span', { className: 'ai-review-hint', text: 'Esc 撤销' }), redoBtn, discardBtn, replaceBtn)
+      layer.append(bar)
     } else if (review.status === 'empty') {
       const bar = el('div', { className: 'ai-review-bar', role: 'toolbar' })
       const discardBtn = el('button', { type: 'button', className: 'ai-btn ai-btn-ghost', dataset: { reviewAction: 'discard' }, text: '关闭' })
@@ -289,6 +413,7 @@ export function createAiAgent(deps = {}) {
     if (!action) return
     const kind = action.dataset.reviewAction
     if (kind === 'keep') keep()
+    else if (kind === 'replace') replaceDirect()
     else if (kind === 'discard') discard()
     else if (kind === 'redo') redo()
   }
@@ -308,6 +433,7 @@ export function createAiAgent(deps = {}) {
   return {
     edit,
     keep,
+    replaceDirect,
     discard,
     redo,
     isActive,
@@ -317,4 +443,4 @@ export function createAiAgent(deps = {}) {
   }
 }
 
-export { MAX_REVIEW_LINES, REVIEW_CONTEXT }
+export { MAX_REVIEW_LINES, REVIEW_SCOPE_LABELS }

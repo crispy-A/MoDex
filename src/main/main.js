@@ -119,15 +119,27 @@ let isDirty = false
 let forceClose = false
 let closeDialogOpen = false
 let pendingCloseTimeout = null
+/** 渲染进程已崩溃退出：无法再自动保存/响应关闭确认，关窗时直接放行，避免 30s 挂死 */
+let rendererGone = false
 
 /** 主进程唯一写盘入口：版本校验、每路径串行、原子发布 */
 const saveService = createSaveService()
 
 // 当前打开文件的外部变更监听（P1）
+// 监听「文件所在父目录」并按 basename 过滤，而不是直接 fs.watch(file)：
+// 外部编辑器与本应用的保存都是「临时文件 + rename」原子替换，直接监听文件句柄在替换或删除重建后
+// 会失效（或跟随旧文件），导致后续外部修改漏报。父目录监听在原子替换/删除重建后依然有效，
+// 事件到达后再用 saveService.inspect 比对哈希，由自写抑制 + 去重保证不误报。
 let activeFilePath = null
 let activeFileWatcher = null
 let activeFileTimer = null
 let activeFileLastSent = null
+/** 每次切换/重设监听递增：丢弃在途的旧 inspect 结果，避免切换文档后误发事件 */
+let activeFileEpoch = 0
+
+const ACTIVE_FILE_DEBOUNCE_MS = 150
+/** 自写抑制时间窗：覆盖 rename 发布 + watcher 回调 + inspect 读盘的时间 */
+const ACTIVE_FILE_SELF_WRITE_WINDOW_MS = 3000
 
 // ---------------------------------------------------------------- 工具函数
 
@@ -145,9 +157,10 @@ function windowBackground() {
 }
 
 function sendToRenderer(channel, payload) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send(channel, payload)
-  }
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const contents = mainWindow.webContents
+  if (!contents || contents.isDestroyed()) return
+  contents.send(channel, payload)
 }
 
 function createMenu() {
@@ -235,6 +248,7 @@ function syncWatchers(rootPaths) {
 // ---------------------------------------------------------------- 当前文件监听（P1）
 
 function stopActiveFileWatcher() {
+  activeFileEpoch += 1
   if (activeFileTimer) {
     clearTimeout(activeFileTimer)
     activeFileTimer = null
@@ -254,15 +268,21 @@ function scheduleActiveFileCheck() {
   activeFileTimer = setTimeout(() => {
     activeFileTimer = null
     void checkActiveFile()
-  }, 150)
+  }, ACTIVE_FILE_DEBOUNCE_MS)
 }
 
 async function checkActiveFile() {
   const target = activeFilePath
+  const epoch = activeFileEpoch
   if (!target) return
   const result = await saveService.inspect(target)
-  if (activeFilePath !== target) return
-  if (!result || result.ok === false) return
+  // 检查期间切换了文档 / 关闭了窗口 / 重新设置了监听：丢弃过期结果
+  if (activeFilePath !== target || activeFileEpoch !== epoch) return
+  if (!result || result.ok === false) {
+    // 瞬时错误（文件被占用、权限不足等）：保留当前状态，下次事件再试；记录日志便于排查
+    if (result && result.error) console.warn('[watch] 检查当前文件失败：', result.error)
+    return
+  }
 
   if (!result.exists) {
     if (activeFileLastSent !== 'deleted') {
@@ -273,9 +293,13 @@ async function checkActiveFile() {
   }
 
   const version = result.version
-  // 自写抑制：save-service 记录了最近一次本进程写入的哈希，rename 触发的 watcher 事件不算外部修改
+  // 自写抑制：save-service 记录了最近一次本进程写入的哈希，原子写 rename 触发的父目录事件不算外部修改
   const lastWrite = saveService.getLastWrite(target)
-  if (lastWrite && lastWrite.hash === version.hash && Date.now() - lastWrite.at < 3000) {
+  if (
+    lastWrite &&
+    lastWrite.hash === version.hash &&
+    Date.now() - lastWrite.at < ACTIVE_FILE_SELF_WRITE_WINDOW_MS
+  ) {
     activeFileLastSent = version.hash
     return
   }
@@ -284,25 +308,59 @@ async function checkActiveFile() {
   sendToRenderer('fs:file-changed', { path: target, kind: 'changed', version })
 }
 
-/** 切换监听目标；每次保存成功后会重新调用以重新武装 watcher（rename 可能让旧 watcher 失效） */
+/**
+ * 设置当前监听目标。
+ * - 监听目标所在父目录，按 basename 过滤事件（见上方说明）；
+ * - 同一路径重复调用（每次保存成功后渲染层会再次调用）：父目录 watcher 在原子替换后依然有效，
+ *   直接复用并保留已排队的事件检查，只重置去重状态，避免保存与外部修改交错时漏报；
+ * - 切换/清空目标时关闭旧 watcher；父目录不存在或不可监听时记录日志并降级为不监听（不崩溃），
+ *   保留 activeFilePath，下次保存成功或重新打开文档时会重新尝试建立监听。
+ */
 async function setActiveFile(targetPath) {
   const next =
     typeof targetPath === 'string' && targetPath && path.isAbsolute(targetPath)
       ? path.resolve(targetPath)
       : null
 
+  if (next && next === activeFilePath && activeFileWatcher) {
+    activeFileEpoch += 1
+    activeFileLastSent = null
+    return { ok: true, watched: next }
+  }
+
   stopActiveFileWatcher()
   activeFilePath = next
   activeFileLastSent = null
   if (!next) return { ok: true, watched: null }
 
+  const dir = path.dirname(next)
+  const baseName = path.basename(next)
   try {
-    activeFileWatcher = fs.watch(next, { persistent: false }, () => scheduleActiveFileCheck())
-    activeFileWatcher.on('error', () => stopActiveFileWatcher())
+    const watcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
+      if (activeFileWatcher !== watcher) return
+      // 只关心正在监听的文件；filename 为空（平台/场景未提供）时也检查，由 inspect + 哈希去重兜底。
+      // 原子写的临时文件（.modex-save-*.tmp）事件按 basename 直接过滤掉。
+      if (!fsService.matchesWatchedFileName(filename, baseName)) return
+      scheduleActiveFileCheck()
+    })
+    watcher.on('error', (err) => {
+      if (activeFileWatcher !== watcher) return
+      // 父目录被删除/重命名/不可访问：停止监听并记录，不崩溃也不静默吞错。
+      // activeFilePath 保留；下次保存成功或重新打开文档时会重新建立监听。
+      console.warn(
+        `[watch] 当前文件所在目录监听中断（${dir}）：`,
+        err && err.message ? err.message : err
+      )
+      stopActiveFileWatcher()
+    })
+    activeFileWatcher = watcher
   } catch (err) {
-    // 文件可能已被删除或不可监听：保留 activeFilePath，保存成功后还会重新武装
+    // 父目录不存在/无权限（文件可能已随目录删除）：降级为不监听，保留 activeFilePath
     activeFileWatcher = null
-    console.warn('[watch] 无法监听当前文件：', err.message)
+    console.warn(
+      `[watch] 无法监听当前文件所在目录（${dir}）：`,
+      err && err.message ? err.message : err
+    )
   }
   return { ok: true, watched: next }
 }
@@ -330,6 +388,8 @@ function restoreWindowState(options) {
 }
 
 function createWindow() {
+  // 新窗口重置崩溃标记：上一个窗口崩溃退出的状态不得泄漏到新窗口
+  rendererGone = false
   const options = restoreWindowState({
     width: 1280,
     height: 800,
@@ -379,6 +439,19 @@ function createWindow() {
 
   win.webContents.on('render-process-gone', (_event, details) => {
     console.error('[renderer] 渲染进程异常退出：', details)
+    if (mainWindow !== win) return
+    // 渲染进程已崩溃：无法再让它保存未保存内容或响应关闭确认。
+    // 置 isDirty=false 并解除关闭确认锁，让 close 事件直接放行，避免用户关窗时卡 30s 超时；
+    // 崩溃时未保存的内容无法落盘，优先保证窗口能正常关闭。
+    rendererGone = true
+    isDirty = false
+    closeDialogOpen = false
+    if (pendingCloseTimeout) {
+      clearTimeout(pendingCloseTimeout)
+      pendingCloseTimeout = null
+    }
+    // 渲染层已不存在：停止当前文件监听，避免继续向已崩溃的渲染进程推送事件
+    stopActiveFileWatcher()
   })
 
   win.on('resize', scheduleWindowStateSave)
@@ -387,7 +460,8 @@ function createWindow() {
   win.on('unmaximize', scheduleWindowStateSave)
 
   win.on('close', (event) => {
-    if (forceClose || !isDirty) return
+    // 崩溃后渲染层无法响应自动保存/关闭确认，直接放行避免挂死；正常路径仍走自动保存后关闭
+    if (forceClose || !isDirty || rendererGone) return
     event.preventDefault()
     if (closeDialogOpen) return
     closeDialogOpen = true
@@ -406,6 +480,13 @@ function createWindow() {
     stopAllWatchers()
     stopActiveFileWatcher()
     activeFilePath = null
+    activeFileLastSent = null
+    if (pendingCloseTimeout) {
+      clearTimeout(pendingCloseTimeout)
+      pendingCloseTimeout = null
+    }
+    closeDialogOpen = false
+    rendererGone = false
     if (aiService) aiService.shutdown()
     if (mainWindow === win) mainWindow = null
   })
@@ -768,17 +849,14 @@ function registerIpc() {
   handle('fs:path-info', async (_event, targetPath) => fsService.pathInfo(targetPath))
 
   handle('fs:save-image', async (_event, payload = {}) => {
-    const dirPath = typeof payload.dirPath === 'string' ? path.resolve(payload.dirPath) : ''
-    if (!dirPath || !path.isAbsolute(dirPath)) return fsService.fail('EINVAL', '文档目录必须是绝对路径')
-    // 只允许写进「已打开的某个根」或「当前活动文档所在目录」，防止渲染层把文件写到任意位置
-    const activeDir = activeFilePath ? path.dirname(activeFilePath) : null
-    const allowed =
-      Boolean(rootForPath(dirPath)) ||
-      (activeDir ? activeDir.toLowerCase() === dirPath.toLowerCase() : false)
-    if (!allowed) return fsService.fail('EACCES', '只能把图片保存到当前文档所在目录')
-    const result = await fsService.saveImage(dirPath, {
-      mime: payload.mime,
-      base64: payload.base64,
+    const input = payload && typeof payload === 'object' ? payload : {}
+    // 目录白名单：只允许当前活动文档所在目录（先校验非空绝对路径再 resolve，见 resolveSaveImageDir）。
+    // 不再允许「任意已打开根下的任意子目录」：粘贴图片只应落到当前文档旁，防止渲染层借根目录写任意位置。
+    const dirResult = fsService.resolveSaveImageDir(input.dirPath, activeFilePath)
+    if (!dirResult.ok) return dirResult
+    const result = await fsService.saveImage(dirResult.dirPath, {
+      mime: input.mime,
+      base64: input.base64,
     })
     if (result.ok) notifyTreeChanged(result.path)
     return result

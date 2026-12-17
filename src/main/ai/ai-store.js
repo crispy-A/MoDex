@@ -18,7 +18,9 @@ const MAX_REASONING_CHARS = 100000
 const MAX_TITLE_CHARS = 120
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 const ROLES = ['user', 'assistant']
-const STATUSES = ['done', 'error', 'cancelled']
+// incomplete：回答达到输出上限被截断（incompleteReason 说明原因）；必须保留状态，
+// 否则恢复历史后「回答被截断」的提示会丢失，甚至被误当成正常完成。
+const STATUSES = ['done', 'error', 'cancelled', 'incomplete']
 
 function aiError(code, message) {
   const error = new Error(message)

@@ -106,6 +106,7 @@ test('buildSessionSnapshot：剔除流式消息并保留会话级字段', () => 
     ['m_1', 'm_3']
   )
   assert.equal(snapshot.messages[1].model, 'deepseek-v4-pro')
+  assert.equal(snapshot.messages[1].status, 'incomplete', '截断状态必须随快照落盘')
   assert.equal(snapshot.messages[1].incompleteReason, 'max_output_tokens')
 })
 

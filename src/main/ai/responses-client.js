@@ -187,8 +187,10 @@ async function safeReadText(response) {
  * @param {(event: {type:'text_delta'|'reasoning_delta', delta:string}) => void} options.onEvent
  * @param {number} [options.firstByteTimeoutMs]
  * @param {number} [options.idleTimeoutMs]
- * @returns {Promise<{ok:true, durationMs:number, terminal:object|null} |
+ * @returns {Promise<{ok:true, durationMs:number, terminal:object} |
  *   {ok:false, cancelled?:true, error?:object}>}
+ * 注意：流正常读完但未收到 response.completed / response.incomplete / response.failed 时
+ * 视为「连接提前结束」失败（NETWORK，可重试），不会把半截回答当成功返回。
  */
 async function streamResponses({
   url,
@@ -284,6 +286,13 @@ async function streamResponses({
     parser.push(decoder.decode())
     parser.end()
     clearTimers()
+    if (!terminal) {
+      // 上游在终态事件（completed / incomplete / failed）之前就关闭了连接：回答可能不完整，按失败处理
+      return {
+        ok: false,
+        error: { code: 'NETWORK', message: '连接提前结束，回答可能不完整，请重试', retryable: true },
+      }
+    }
     return { ok: true, durationMs: Date.now() - startedAt, terminal }
   } catch (err) {
     clearTimers()

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 
 import * as renderer from '../src/renderer/js/shortcuts.js'
 import mainShortcuts from '../src/main/settings-shortcuts.js'
+import { isSettingsShortcutPassthrough } from '../src/renderer/js/settings.js'
 
 const event = (key, modifiers = {}) => ({
   key,
@@ -110,4 +111,40 @@ test('分组展示：每个分组内的 row 都带最终组合', () => {
   assert.equal(all.length, renderer.SHORTCUT_ACTIONS.length)
   assert.equal(all.find((row) => row.id === 'view:zoom-in').combo, 'Ctrl+Shift+=')
   assert.equal(all.find((row) => row.id === 'file:new').combo, 'Ctrl+N')
+})
+
+test('设置页快捷键隔离：只有 Ctrl+, 放行给 app.js，其余 Ctrl/Meta 组合都拦截', () => {
+  // Ctrl+,（含 Meta+,）用于打开 / 关闭设置页
+  assert.equal(isSettingsShortcutPassthrough(event(',', { ctrl: true })), true)
+  assert.equal(isSettingsShortcutPassthrough(event(',', { meta: true })), true)
+  assert.equal(isSettingsShortcutPassthrough(event(',', { ctrl: true, shift: true, alt: true })), false)
+
+  // 用户把动作改到默认集合之外的组合（如 Ctrl+Shift+G、Ctrl+Shift+Y）也不能泄漏到后台
+  assert.equal(isSettingsShortcutPassthrough(event('g', { ctrl: true, shift: true })), false)
+  assert.equal(isSettingsShortcutPassthrough(event('y', { ctrl: true, shift: true })), false)
+  assert.equal(isSettingsShortcutPassthrough(event('p', { ctrl: true, alt: true })), false)
+  assert.equal(isSettingsShortcutPassthrough(event('F5', { ctrl: true })), false)
+
+  // 用户把「打开设置」改到其它组合键时，放行该组合（与 app.js 只放行 app:settings 动作一致），
+  // 其它动作的自定义组合仍被拦截
+  const remapped = { 'app:settings': 'Ctrl+Alt+P', 'file:new': 'Ctrl+Shift+G' }
+  assert.equal(isSettingsShortcutPassthrough(event('p', { ctrl: true, alt: true }), remapped), true)
+  assert.equal(isSettingsShortcutPassthrough(event('g', { ctrl: true, shift: true }), remapped), false)
+  assert.equal(isSettingsShortcutPassthrough(event(',', { ctrl: true }), remapped), true)
+  // 冲突被拒后 app:settings 仍是默认值：不存在的组合不放行
+  assert.equal(isSettingsShortcutPassthrough(event('p', { ctrl: true, alt: true }), {}), false)
+
+  // 默认应用级键位（保存 / 查找 / 撤销 / 新建等）一律拦截；Ctrl+F 由设置页搜索分支单独处理
+  for (const key of ['s', 'f', 'z', 'y', 'n', 'o', 'w', 'b', '1', '2', '3', '=', '-', '0']) {
+    assert.equal(
+      isSettingsShortcutPassthrough(event(key, { ctrl: true })),
+      false,
+      `Ctrl+${key} 在设置页内不应冒泡到全局快捷键`
+    )
+  }
+  // 纯修饰键 / Alt 组合 / 无修饰键都不是放行对象
+  assert.equal(isSettingsShortcutPassthrough(event('Control', { ctrl: true })), false)
+  assert.equal(isSettingsShortcutPassthrough(event('t', { alt: true })), false)
+  assert.equal(isSettingsShortcutPassthrough(event('Escape')), false)
+  assert.equal(isSettingsShortcutPassthrough(null), false)
 })

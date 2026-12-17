@@ -4,8 +4,9 @@
  * 空内容占位、渲染错误降级、与编辑器的滚动比例双向同步。
  */
 
-import { $, el, clamp, isAbsolutePath, truncate } from './util.js'
+import { $, el, clamp, isAbsolutePath } from './util.js'
 import { renderMarkdown } from './markdown.js'
+import { processMarkdownImages, resolveLocalPath } from './markdown-images.js'
 
 /** 安全解码 URI（失败时返回原值） */
 function decodeSafe(text) {
@@ -64,72 +65,6 @@ export function initPreview(ctx = {}) {
     baseDir = dir || null
   }
 
-  function resolveLocalPath(raw) {
-    const cleaned = stripSuffix(decodeSafe(String(raw ?? '').trim()))
-    if (!cleaned) return null
-    if (isAbsolutePath(cleaned)) return cleaned
-    if (!baseDir) return null
-    try {
-      return api.joinPath(baseDir, cleaned.replace(/^\.\//, ''))
-    } catch (error) {
-      console.warn('[MoDex] 解析图片路径失败', error)
-      return null
-    }
-  }
-
-  function brokenImage(message) {
-    return el('span', { className: 'image-broken', text: message })
-  }
-
-  function remoteImage(raw) {
-    const wrap = el('span', { className: 'remote-image', title: raw })
-    wrap.append(el('span', { className: 'remote-image-label', text: '远程图片（离线模式不加载）' }))
-    const link = el('a', {
-      className: 'remote-image-link',
-      href: raw,
-      text: truncate(raw, 56),
-      title: raw,
-    })
-    wrap.append(link)
-    return wrap
-  }
-
-  function processImages() {
-    for (const img of article.querySelectorAll('img')) {
-      const raw = String(img.getAttribute('src') ?? '').trim()
-      if (!raw) {
-        img.replaceWith(brokenImage('图片缺少地址'))
-        continue
-      }
-      if (/^data:/i.test(raw)) continue
-      if (/^https?:/i.test(raw)) {
-        img.replaceWith(remoteImage(raw))
-        continue
-      }
-      if (/^(app|file):/i.test(raw)) {
-        img.addEventListener('error', () => img.replaceWith(brokenImage('图片无法加载')), {
-          once: true,
-        })
-        continue
-      }
-      const absolute = resolveLocalPath(raw)
-      if (!absolute) {
-        img.replaceWith(brokenImage('图片路径无法解析（请先保存文档）'))
-        continue
-      }
-      try {
-        img.src = api.toAssetUrl(absolute)
-        img.loading = 'lazy'
-        img.addEventListener('error', () => img.replaceWith(brokenImage('图片无法加载')), {
-          once: true,
-        })
-      } catch (error) {
-        console.warn('[MoDex] 转换图片地址失败', error)
-        img.replaceWith(brokenImage('图片无法加载'))
-      }
-    }
-  }
-
   function scrollToAnchor(rawId) {
     const id = decodeSafe(String(rawId ?? ''))
     if (!id) return
@@ -158,7 +93,7 @@ export function initPreview(ctx = {}) {
       ctx.toast?.('预览仅支持打开 Markdown 文档链接', 'error')
       return
     }
-    const absolute = isAbsolutePath(path) ? path : resolveLocalPath(path)
+    const absolute = isAbsolutePath(path) ? path : resolveLocalPath(path, { baseDir, api })
     if (!absolute) {
       ctx.toast?.('当前文档尚未保存，无法解析相对路径', 'error')
       return
@@ -218,7 +153,7 @@ export function initPreview(ctx = {}) {
     }
     // innerHTML 只接受 markdown-it 输出（html:false）
     article.innerHTML = html
-    processImages()
+    processMarkdownImages(article, { baseDir, api })
     applyScrollRatio(ratio, { silent: true })
   }
 

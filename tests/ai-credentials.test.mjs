@@ -80,3 +80,28 @@ test('credentials：损坏文件按未配置处理，且不抛异常', async (t)
   assert.equal(await store.getKey(), null)
   assert.equal((await store.status()).hasKey, false)
 })
+
+test('credentials：密文无法解密时按未配置处理（不抛异常、保留原文件），重新保存 Key 可覆盖', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'modex-ai-cred-decrypt-'))
+  t.after(async () => {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+  })
+  const filePath = path.join(dir, 'api-key.bin')
+  // 结构合法但密文不是本机 DPAPI 加密的（换机器 / 密钥环变化 / 手改文件）：decryptString 会抛错
+  await fsp.writeFile(
+    filePath,
+    JSON.stringify({ version: 1, ciphertext: Buffer.from('not-encrypted-payload', 'utf8').toString('base64') }),
+    'utf8'
+  )
+  const store = createCredentialsStore({ filePath, safeStorage: stubSafeStorage() })
+  // 按未配置处理：getKey 为 null、status.hasKey=false，不抛异常
+  assert.equal(await store.getKey(), null)
+  assert.deepEqual(await store.status(), { hasKey: false, maskedKey: '' })
+  // 不静默删除原文件（保留现场，便于排查；重新保存 Key 时覆盖）
+  assert.equal(await fsp.readFile(filePath, 'utf8').then((text) => text.length > 0), true)
+  // 重新保存 Key 覆盖旧密文后恢复正常
+  const saved = await store.setKey('sk-test-1234567890')
+  assert.equal(saved.hasKey, true)
+  assert.equal(saved.maskedKey, '••••••••7890')
+  assert.equal(await store.getKey(), 'sk-test-1234567890')
+})

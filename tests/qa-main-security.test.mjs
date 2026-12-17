@@ -7,7 +7,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
+import fsService from '../src/main/fs-service.js'
 import { createTrustedSenderChecker } from '../src/main/ipc-guard.js'
 import { classifyNavigation } from '../src/main/navigation.js'
 import {
@@ -16,6 +18,8 @@ import {
   IMAGE_CSP_HEADER,
   MAX_IMAGE_BYTES,
 } from '../src/main/app-protocol.js'
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 // ---------------------------------------------------------------------------
 // IPC 来源校验
@@ -179,4 +183,50 @@ test('导航：bundle 放行、http(s) 交给外部浏览器、其它协议拒�
   assert.equal(classifyNavigation(''), 'deny')
   assert.equal(classifyNavigation(null), 'deny')
   assert.equal(classifyNavigation(undefined), 'deny')
+})
+
+// ---------------------------------------------------------------------------
+// fs:save-image 目录白名单（主进程 IPC 安全边界）
+// ---------------------------------------------------------------------------
+
+test('save-image：只允许当前活动文档所在目录，拒绝相对路径 / 空值 / 其它根与子目录', () => {
+  const activeDir = path.join(os.tmpdir(), 'modex-security-docs')
+  const activeFile = path.join(activeDir, 'note.md')
+  const otherRoot = path.join(os.tmpdir(), 'modex-security-other-root')
+
+  // 合法：活动文档目录；大小写不同（Windows 盘符/目录大小写常不一致）也视为同一目录
+  assert.equal(fsService.resolveSaveImageDir(activeDir, activeFile).ok, true)
+  assert.equal(fsService.resolveSaveImageDir(activeDir.toUpperCase(), activeFile).ok, true)
+
+  // 其它已打开根（即使主进程正在监听该根）与活动目录的子目录都不允许
+  for (const dir of [otherRoot, path.join(activeDir, 'assets'), path.join(otherRoot, 'sub')]) {
+    const result = fsService.resolveSaveImageDir(dir, activeFile)
+    assert.equal(result.ok, false, dir)
+    assert.equal(result.code, 'EACCES', dir)
+  }
+
+  // 未命名/未打开文档：没有任何活动目录可写
+  const noActive = fsService.resolveSaveImageDir(activeDir, null)
+  assert.equal(noActive.ok, false)
+  assert.equal(noActive.code, 'EACCES')
+
+  // 先校验再 resolve：空串、空白、相对路径、路径穿越一律 EINVAL（不会按 cwd 解析成绝对路径而放行）
+  for (const raw of ['', '   ', '.', 'assets', '..\\..\\evil', path.join('relative', 'dir')]) {
+    const result = fsService.resolveSaveImageDir(raw, activeFile)
+    assert.equal(result.ok, false, JSON.stringify(raw))
+    assert.equal(result.code, 'EINVAL', JSON.stringify(raw))
+  }
+})
+
+test('main.js：fs:save-image 走后端纯函数白名单，不再按「任意已打开根」放行', () => {
+  const source = fs.readFileSync(path.join(projectRoot, 'src', 'main', 'main.js'), 'utf8')
+  const start = source.indexOf("handle('fs:save-image'")
+  const end = source.indexOf("handle('fs:set-roots'")
+  assert.ok(start >= 0 && end > start, '应能找到 fs:save-image 处理器')
+  const handler = source.slice(start, end)
+
+  assert.match(handler, /fsService\.resolveSaveImageDir\(input\.dirPath,\s*activeFilePath\)/)
+  assert.match(handler, /if \(!dirResult\.ok\) return dirResult/)
+  assert.match(handler, /fsService\.saveImage\(dirResult\.dirPath/)
+  assert.ok(!/rootForPath\(/.test(handler), '不得再以「任意已打开根」作为放行条件')
 })

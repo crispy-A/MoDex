@@ -19,6 +19,7 @@ import {
   SHORTCUT_ACTIONS,
   comboFromEvent,
   findShortcutConflict,
+  resolveShortcutAction,
   resolveShortcuts,
   shortcutGroups,
   withShortcutOverride,
@@ -54,7 +55,7 @@ const PAGE_META = {
   about: { title: '关于与数据', subtitle: '版本、开源信息与隐私', nav: 'about' },
 }
 
-const VIEW_MODES = ['edit', 'split', 'preview']
+const VIEW_MODES = ['edit', 'split', 'preview', 'live']
 const CONTEXT_WINDOW_LABELS = {
   auto: '自动（1M）',
   '32k': '32K',
@@ -70,7 +71,7 @@ const COMMAND_APPLY_LABELS = {
   replace: '替换选区',
   insert: '插入光标',
   append: '追加文末',
-  document: '预览更改后应用',
+  document: '整篇替换',
   none: '仅回答',
 }
 
@@ -108,9 +109,18 @@ const FALLBACK_PREVIEW_STYLES = [
   { id: 'serif', label: '报刊衬线风' },
 ]
 
-const MODIFIER_KEY_BLOCKLIST = new Set([
-  'n', 'o', 's', 'w', 'f', 'b', '1', '2', '3', '=', '+', '-', '_', '0',
-])
+/**
+ * 设置页打开时，Ctrl/Meta 组合是否应继续冒泡给 app.js 的全局快捷键处理（纯函数，可单测）。
+ * - 默认 Ctrl+, 始终放行（app:settings 打开 / 关闭设置）；
+ * - 用户把「打开设置」改到其它组合键时，也放行该组合（与 app.js 只放行 app:settings 动作一致）；
+ * - Ctrl+F 由设置页自己的搜索分支优先处理；
+ * - 其余组合在 capture 阶段只 stopPropagation、不 preventDefault，保留撤销 / 复制 / 粘贴等原生编辑行为。
+ */
+export function isSettingsShortcutPassthrough(event, shortcuts = {}) {
+  if (comboFromEvent(event) === 'Ctrl+,') return true
+  // 仅当该事件解析为 app:settings（用户可能改了它的组合键）时放行；其它自定义组合仍拦截
+  return resolveShortcutAction(resolveShortcuts(shortcuts), event) === 'app:settings'
+}
 
 function formatTokenCount(value) {
   const tokens = Number(value) || 0
@@ -135,7 +145,7 @@ function formatSessionCount(count) {
  *   getAppVersion: () => string,
  *   getPreviewStyles?: () => Array<{ id: string, label: string }>,
  *   setThemePreference: (pref: 'system'|'light'|'dark') => void,
- *   setViewMode: (mode: 'edit'|'split'|'preview') => void,
+ *   setViewMode: (mode: 'edit'|'split'|'preview'|'live') => void,
  *   setSidebarVisible: (visible: boolean) => void,
  *   setSidebarWidth: (width: number) => void,
  *   setFontSize: (size: number) => void,
@@ -151,7 +161,7 @@ function formatSessionCount(count) {
  *   getRecentSummary?: () => { files?: number, folders?: number },
  *   clearRecentAll?: () => Promise<void>,
  *   reveal?: (targetPath: string) => void,
- *   applyImportedSettings?: (patch: object, commands: object[]) => Promise<object>,
+ *   applyImportedSettings?: (patch: object, commands: object[] | null) => Promise<object>,
  *   persistSettings: (patch: object) => void,
  *   onAiSettingsChanged?: () => void,
  *   onAiKeyChanged?: () => void,
@@ -1335,7 +1345,14 @@ export function initSettings(deps = {}) {
     try {
       await deps.applyImportedSettings?.(parsed.patch, parsed.commands)
       refreshAll()
-      const commandNote = parsed.commands.length ? `，并导入 ${parsed.commands.length} 条自定义指令` : ''
+      // commands 为 null：备份未包含 aiCustomCommands（如裸 settings 对象），保留现有自定义指令
+      const commandCount = Array.isArray(parsed.commands) ? parsed.commands.length : null
+      const commandNote =
+        commandCount === null
+          ? '（备份未包含自定义指令，已保留现有指令）'
+          : commandCount > 0
+            ? `，并导入 ${commandCount} 条自定义指令`
+            : '，已清空自定义指令'
       setBackupStatus(`已导入设置${commandNote}`, 'success')
       showToast('设置已导入', 'success')
     } catch (error) {
@@ -1689,9 +1706,13 @@ export function initSettings(deps = {}) {
       close()
       return
     }
+    const mod = event.ctrlKey || event.metaKey
     if (event.key === 'Tab') {
       const nodes = focusables()
-      if (!nodes.length) return
+      if (!nodes.length) {
+        if (mod) event.stopPropagation()
+        return
+      }
       const first = nodes[0]
       const last = nodes[nodes.length - 1]
       if (event.shiftKey && document.activeElement === first) {
@@ -1701,9 +1722,9 @@ export function initSettings(deps = {}) {
         event.preventDefault()
         first.focus()
       }
+      if (mod) event.stopPropagation()
       return
     }
-    const mod = event.ctrlKey || event.metaKey
     if (!mod) return
     const key = String(event.key || '').toLowerCase()
     if (!event.shiftKey && !event.altKey && (key === 'f' || event.code === 'KeyF')) {
@@ -1713,12 +1734,11 @@ export function initSettings(deps = {}) {
       searchInput?.select()
       return
     }
-    // Ctrl+, 交给 app.js 切换设置页；其余应用级快捷键在设置页打开时吞掉，
-    // 避免在设置面板里误触保存/切换视图等后台操作（编辑类快捷键仍由浏览器默认处理）。
-    const shiftBlocked = event.shiftKey && ['a', 'e', 't', 's'].includes(key)
-    if (!event.altKey && key !== ',' && (MODIFIER_KEY_BLOCKLIST.has(key) || shiftBlocked)) {
-      event.stopPropagation()
-    }
+    // 除 Ctrl+,（以及用户改绑后的 app:settings 组合）外，设置页打开时的所有 Ctrl/Meta 组合都不再
+    // 冒泡到 window：即使用户把动作改到默认集合之外的组合键（如 Ctrl+Shift+G），也不会误触后台动作；
+    // 只 stopPropagation、不 preventDefault，撤销 / 复制 / 粘贴等默认编辑行为仍作用于当前控件。
+    // 录制态与 Esc / Tab 已在上方单独处理，不受影响。
+    if (!isSettingsShortcutPassthrough(event, getSettings().shortcuts)) event.stopPropagation()
   }
 
   // ---------------------------------------------------------------------------

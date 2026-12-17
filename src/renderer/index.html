@@ -169,6 +169,7 @@
               wrap="soft"
               aria-label="Markdown 编辑器"
             ></textarea>
+            <div id="live-editor" aria-label="Markdown 实时渲染编辑区"></div>
             <!-- AI 审阅层：用户明确要求改文档时，在编辑区原位显示 diff（保留 / 撤销 / 重新生成） -->
             <div id="ai-review-layer" class="ai-review" hidden></div>
           </section>
@@ -496,16 +497,17 @@
 
                 <section class="settings-section">
                   <div class="settings-section-head"><h2>界面</h2></div>
-                  <div class="settings-row" data-settings-row="view-mode" data-settings-keywords="默认视图 视图 编辑 分栏 预览 view">
+                  <div class="settings-row" data-settings-row="view-mode" data-settings-keywords="默认视图 视图 编辑 分栏 预览 实时 实时渲染 live view">
                     <div class="settings-row-text">
                       <div class="settings-row-label">默认视图</div>
-                      <div class="settings-row-desc">打开文档时使用的初始视图，可用 Ctrl+1 / 2 / 3 随时切换</div>
+                      <div class="settings-row-desc">打开文档时使用的初始视图，可用 Ctrl+1 / 2 / 3 / 4 随时切换；实时渲染模式下编辑/分栏/预览切换将隐藏</div>
                     </div>
                     <div class="settings-row-control">
                       <div class="settings-seg" id="settings-view-mode" role="group" aria-label="默认视图">
                         <button type="button" data-view-mode="edit" aria-pressed="false">编辑</button>
                         <button type="button" data-view-mode="split" aria-pressed="false">分栏</button>
                         <button type="button" data-view-mode="preview" aria-pressed="false">预览</button>
+                        <button type="button" data-view-mode="live" aria-pressed="false">实时渲染</button>
                       </div>
                     </div>
                   </div>
@@ -896,7 +898,7 @@
                         spellcheck="false"
                         placeholder="例如：把下面的文字改成正式、简洁的商务语气，保留原意。"
                       ></textarea>
-                      <p class="settings-field-hint">作用域为「选区 / 文档」时会自动附带对应内容；回答去向会决定是否追加输出约束。</p>
+                      <p class="settings-field-hint">作用域 = 随请求附带的内容（选区 / 当前文档 / 不附带）；回答去向 = 回答写回文档的位置。写回类指令会先在编辑区显示修改预览，由你保留或撤销；仅回答不改动文档。</p>
                     </div>
                     <div class="settings-field-row">
                       <div class="settings-field">
@@ -911,10 +913,10 @@
                         <label for="settings-cmd-apply">回答去向</label>
                         <select class="settings-select" id="settings-cmd-apply">
                           <option value="replace">替换选区</option>
-                          <option value="insert">插入到光标</option>
+                          <option value="insert">插入到光标（有选区时插到选区末尾）</option>
                           <option value="append">追加到文末</option>
-                          <option value="document">预览更改后应用（回答为完整新文）</option>
-                          <option value="none">仅回答</option>
+                          <option value="document">整篇替换（回答为完整新文，先预览修改）</option>
+                          <option value="none">仅回答（不改文档）</option>
                         </select>
                       </div>
                     </div>

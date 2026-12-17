@@ -1,49 +1,25 @@
 /**
  * 编辑器增强模块。
  * 职责：textarea 内容读写、Tab 缩进、列表自动续写、Markdown 快捷包裹、
- * 查找栏（计数/循环/定位）、光标行列与滚动比例同步。
+ * 光标行列与滚动比例同步。查找栏由 find-bar.js 统一服务两种编辑器。
  * 通过 ctx 与 app 层通信，不直接碰其它模块。
  */
 
 import { $, clamp, hasImageItem, collectImageFiles } from './util.js'
+import {
+  clampIndex,
+  planListEnterEdit,
+  planTabEdit,
+} from './editor-plans.js'
 
-/** 查找匹配构建（大小写不敏感、普通子串） */
-function collectMatches(value, query) {
-  const matches = []
-  const needle = String(query ?? '')
-  if (!needle) return matches
-  const haystack = String(value ?? '').toLowerCase()
-  const lowerNeedle = needle.toLowerCase()
-  let from = 0
-  while (from <= haystack.length) {
-    const at = haystack.indexOf(lowerNeedle, from)
-    if (at < 0) break
-    matches.push({ start: at, end: at + needle.length })
-    from = at + Math.max(1, needle.length)
-  }
-  return matches
-}
-
-/** 判断位置是否落在未闭合的代码围栏内 */
-function insideFence(value, position) {
-  const before = value.slice(0, position)
-  const fences = before.match(/^ {0,3}(?:```|~~~)/gm)
-  return Boolean(fences && fences.length % 2 === 1)
-}
+export { planListEnterEdit, planTabEdit } from './editor-plans.js'
 
 export function initEditor(ctx = {}) {
   const textarea = $('#editor')
-  const findbar = $('#findbar')
-  const findInput = $('#find-input')
-  const findCount = $('#find-count')
-  const findPrev = findbar ? findbar.querySelector('[data-find="prev"]') : null
-  const findNext = findbar ? findbar.querySelector('[data-find="next"]') : null
-  const findClose = findbar ? findbar.querySelector('[data-find="close"]') : null
   if (!textarea) throw new Error('缺少 #editor 元素')
 
   let silent = false
   let syncing = false
-  const find = { matches: [], index: -1, query: '' }
   /** 设置页可调的 Tab 缩进宽度（2 / 4 空格；默认 2） */
   const tabSize = () => (Number(ctx.getTabSize?.()) === 4 ? 4 : 2)
 
@@ -71,6 +47,14 @@ export function initEditor(ctx = {}) {
     textarea.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
+  function focusEditor() {
+    try {
+      textarea.focus({ preventScroll: true })
+    } catch {
+      textarea.focus()
+    }
+  }
+
   /** 在当前选区插入文本（优先 execCommand，保留原生撤销栈） */
   function insertTextAtSelection(text) {
     const start = textarea.selectionStart
@@ -90,11 +74,39 @@ export function initEditor(ctx = {}) {
     updateCursorSoon()
   }
 
-  /** 整段替换内容（用于 Tab / 反缩进），并保持选区 */
-  function replaceValue(nextValue, selectionStart, selectionEnd) {
-    textarea.value = nextValue
-    textarea.setSelectionRange(selectionStart, selectionEnd)
-    emitInput()
+  /**
+   * 可撤销的区间替换：把 [from, to) 替换为 text，并在写入后恢复期望选区 / 光标。
+   * 走 execCommand('insertText') 保留原生撤销栈（Ctrl+Z 一次回退整次缩进 / 空列表项退出）；
+   * 不可用或结果与预期不符（例如空字符串删除未生效）时回退 setRangeText + emitInput，保证内容正确。
+   */
+  function replaceRangeUndoable(from, to, text, selectionStart, selectionEnd) {
+    const value = textarea.value
+    const start = Math.max(0, Math.min(value.length, Number(from) || 0))
+    const end = Math.max(start, Math.min(value.length, Number(to) || 0))
+    const next = String(text ?? '')
+    const expected = value.slice(0, start) + next + value.slice(end)
+    focusEditor()
+    textarea.setSelectionRange(start, end)
+    let ok = false
+    try {
+      if (typeof document.execCommand === 'function') {
+        ok = document.execCommand('insertText', false, next)
+      }
+    } catch (error) {
+      console.warn('[MoDex] execCommand 替换失败，使用兜底方案', error)
+    }
+    // 以实际内容为准判断是否成功：不同 Chromium 版本对空字符串删除的返回值可能不一致，
+    // 只要内容符合预期就保留原生撤销栈；内容不符（未执行 / 半成功）才回退。
+    if (textarea.value !== expected) {
+      if (!ok) console.warn('[MoDex] execCommand 未生效，使用兜底方案')
+      // 兜底：先还原原值，再按 [start, end) 写入，避免 execCommand 半成功导致内容重复 / 错位
+      textarea.value = value
+      textarea.setRangeText(next, start, end, 'end')
+      emitInput()
+    }
+    const clampSelection = (position) =>
+      Math.max(0, Math.min(expected.length, Number(position) || 0))
+    textarea.setSelectionRange(clampSelection(selectionStart), clampSelection(selectionEnd))
     updateCursorSoon()
   }
 
@@ -133,213 +145,32 @@ export function initEditor(ctx = {}) {
   // -------------------------------------------------------------------------
 
   function handleTab(shiftKey) {
-    const value = textarea.value
-    const start = textarea.selectionStart
-    const end = textarea.selectionEnd
-    const selection = value.slice(start, end)
-    const lineStart = value.lastIndexOf('\n', start - 1) + 1
-    const size = tabSize()
-
-    if (!shiftKey) {
-      if (!selection.includes('\n')) {
-        insertTextAtSelection(' '.repeat(size))
-        return
-      }
-      const nextBreak = value.indexOf('\n', end)
-      const blockEnd = nextBreak < 0 ? value.length : nextBreak
-      const block = value.slice(lineStart, blockEnd)
-      const lines = block.split('\n')
-      const indent = ' '.repeat(size)
-      const nextBlock = lines.map((line) => `${indent}${line}`).join('\n')
-      replaceValue(
-        value.slice(0, lineStart) + nextBlock + value.slice(blockEnd),
-        start + size,
-        end + lines.length * size
-      )
-      return
-    }
-
-    // Shift+Tab：删除缩进，使缩进回到 Tab 宽度的倍数
-    if (!selection.includes('\n')) {
-      const indentCount = /^ */.exec(value.slice(lineStart))[0].length
-      if (indentCount === 0) return
-      const remove = indentCount % size === 0 ? Math.min(size, indentCount) : indentCount % size
-      replaceValue(
-        value.slice(0, lineStart) + value.slice(lineStart + remove),
-        Math.max(lineStart, start - remove),
-        Math.max(lineStart, end - remove)
-      )
-      return
-    }
-
-    const nextBreak = value.indexOf('\n', end)
-    const blockEnd = nextBreak < 0 ? value.length : nextBreak
-    const lines = value.slice(lineStart, blockEnd).split('\n')
-    let firstRemoved = 0
-    let totalRemoved = 0
-    const nextLines = lines.map((line, index) => {
-      const indentCount = /^ */.exec(line)[0].length
-      if (indentCount === 0) return line
-      const remove = indentCount % size === 0 ? Math.min(size, indentCount) : indentCount % size
-      if (index === 0) firstRemoved = remove
-      totalRemoved += remove
-      return line.slice(remove)
+    const plan = planTabEdit(textarea.value, textarea.selectionStart, textarea.selectionEnd, {
+      shiftKey,
+      size: tabSize(),
     })
-    replaceValue(
-      value.slice(0, lineStart) + nextLines.join('\n') + value.slice(blockEnd),
-      Math.max(lineStart, start - firstRemoved),
-      Math.max(lineStart, end - totalRemoved)
-    )
+    if (!plan) return
+    if (plan.kind === 'insert') {
+      // 单行缩进：在光标 / 选区处插入空格，execCommand 保留撤销栈
+      insertTextAtSelection(plan.text)
+      return
+    }
+    replaceRangeUndoable(plan.from, plan.to, plan.text, plan.selectionStart, plan.selectionEnd)
   }
 
   // -------------------------------------------------------------------------
   // 列表自动续写
   // -------------------------------------------------------------------------
 
-  function detectListPrefix(line) {
-    let match = /^(\s*)([-*+])\s+\[[ xX]\]\s+/.exec(line)
-    if (match) {
-      return {
-        prefix: `${match[1]}${match[2]} [ ] `,
-        content: line.slice(match[0].length),
-      }
-    }
-    match = /^(\s*)([-*+])\s+/.exec(line)
-    if (match) return { prefix: `${match[1]}${match[2]} `, content: line.slice(match[0].length) }
-    match = /^(\s*)(\d+)\.\s+/.exec(line)
-    if (match) {
-      return {
-        prefix: `${match[1]}${Number(match[2]) + 1}. `,
-        content: line.slice(match[0].length),
-      }
-    }
-    match = /^(\s*)>\s?/.exec(line)
-    if (match) return { prefix: `${match[1]}> `, content: line.slice(match[0].length) }
-    return null
-  }
-
   function handleEnter(event) {
-    const value = textarea.value
-    const start = textarea.selectionStart
-    if (start !== textarea.selectionEnd) return
-    if (insideFence(value, start)) return
-    const lineStart = value.lastIndexOf('\n', start - 1) + 1
-    const line = value.slice(lineStart, start)
-    const info = detectListPrefix(line)
-    if (!info) return
+    const plan = planListEnterEdit(textarea.value, textarea.selectionStart, textarea.selectionEnd)
+    if (!plan) return
     event.preventDefault()
-    if (!info.content.trim()) {
-      // 空列表项：回车退出列表，仅保留缩进
-      const indent = /^\s*/.exec(line)[0]
-      replaceValue(
-        value.slice(0, lineStart) + indent + value.slice(start),
-        lineStart + indent.length,
-        lineStart + indent.length
-      )
+    if (plan.kind === 'insert') {
+      insertTextAtSelection(plan.text)
       return
     }
-    insertTextAtSelection(`\n${info.prefix}`)
-  }
-
-  // -------------------------------------------------------------------------
-  // 查找栏
-  // -------------------------------------------------------------------------
-
-  function updateFindCount() {
-    if (!findCount) return
-    const total = find.matches.length
-    findCount.textContent = total > 0 && find.index >= 0 ? `${find.index + 1}/${total}` : `0/${total}`
-  }
-
-  function scrollMatchIntoView(match) {
-    const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || 24
-    const before = textarea.value.slice(0, match.start)
-    const line = before.split('\n').length - 1
-    const target = line * lineHeight - textarea.clientHeight / 2
-    const max = Math.max(0, textarea.scrollHeight - textarea.clientHeight)
-    textarea.scrollTop = clamp(target, 0, max)
-  }
-
-  function applyFindSelection({ scroll = true } = {}) {
-    const match = find.matches[find.index]
-    if (!match) return
-    textarea.setSelectionRange(match.start, match.end)
-    if (scroll) scrollMatchIntoView(match)
-    updateFindCount()
-  }
-
-  function refreshFind({ select = false } = {}) {
-    if (!findbar || findbar.hidden) return
-    find.query = findInput ? findInput.value : ''
-    find.matches = collectMatches(textarea.value, find.query)
-    if (find.matches.length === 0) {
-      find.index = -1
-    } else if (find.index < 0) {
-      const cursor = textarea.selectionStart
-      const next = find.matches.findIndex((match) => match.start >= cursor)
-      find.index = next >= 0 ? next : 0
-    } else {
-      find.index = Math.min(find.index, find.matches.length - 1)
-    }
-    updateFindCount()
-    if (select) applyFindSelection()
-  }
-
-  function stepFind(delta) {
-    refreshFind()
-    if (find.matches.length === 0) return
-    find.index = (find.index + delta + find.matches.length) % find.matches.length
-    applyFindSelection()
-  }
-
-  function openFind() {
-    if (!findbar || !findInput) return
-    const hadSelection =
-      textarea.selectionStart !== textarea.selectionEnd &&
-      !textarea.value.slice(textarea.selectionStart, textarea.selectionEnd).includes('\n')
-    if (findbar.hidden) {
-      findbar.hidden = false
-      if (hadSelection) findInput.value = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)
-      else if (!findInput.value) findInput.value = ''
-    }
-    find.index = -1
-    findInput.focus()
-    findInput.select()
-    refreshFind({ select: true })
-  }
-
-  function closeFind() {
-    if (!findbar) return
-    findbar.hidden = true
-    find.matches = []
-    find.index = -1
-    updateFindCount()
-    textarea.focus({ preventScroll: true })
-    notifyCursor()
-  }
-
-  function bindFindBar() {
-    if (!findbar) return
-    findInput?.addEventListener('input', () => {
-      find.index = -1
-      refreshFind({ select: true })
-    })
-    findInput?.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault()
-        stepFind(event.shiftKey ? -1 : 1)
-      } else if (event.key === 'Escape') {
-        event.preventDefault()
-        closeFind()
-      }
-    })
-    findPrev?.addEventListener('click', () => stepFind(-1))
-    findNext?.addEventListener('click', () => stepFind(1))
-    findClose?.addEventListener('click', closeFind)
-    // 避免点击按钮时输入框失焦导致后续 Enter 失效
-    for (const button of [findPrev, findNext, findClose]) {
-      button?.addEventListener('pointerdown', (event) => event.preventDefault())
-    }
+    replaceRangeUndoable(plan.from, plan.to, plan.text, plan.selectionStart, plan.selectionEnd)
   }
 
   // -------------------------------------------------------------------------
@@ -378,7 +209,6 @@ export function initEditor(ctx = {}) {
     if (silent) return
     ctx.onContentChange?.(textarea.value)
     notifyCursor()
-    if (findbar && !findbar.hidden) refreshFind()
   })
 
   textarea.addEventListener('keydown', (event) => {
@@ -413,10 +243,6 @@ export function initEditor(ctx = {}) {
     if (event.key === 'Enter') {
       handleEnter(event)
       return
-    }
-    if (event.key === 'Escape' && findbar && !findbar.hidden) {
-      event.preventDefault()
-      closeFind()
     }
   })
 
@@ -463,8 +289,6 @@ export function initEditor(ctx = {}) {
     }
   })
 
-  bindFindBar()
-
   // -------------------------------------------------------------------------
   // 对外控制器
   // -------------------------------------------------------------------------
@@ -474,6 +298,32 @@ export function initEditor(ctx = {}) {
     const start = textarea.selectionStart
     const end = textarea.selectionEnd
     return { start, end, text: start === end ? '' : textarea.value.slice(start, end) }
+  }
+
+  function scrollPositionIntoView(position) {
+    const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || 24
+    const before = textarea.value.slice(0, Math.max(0, Number(position) || 0))
+    const line = before.split('\n').length - 1
+    const target = line * lineHeight - textarea.clientHeight / 2
+    const max = Math.max(0, textarea.scrollHeight - textarea.clientHeight)
+    textarea.scrollTop = clamp(target, 0, max)
+  }
+
+  /** 供共享查找栏定位匹配项：只改选区，不抢焦点 */
+  function selectRange(start, end, { scroll = true } = {}) {
+    const value = textarea.value
+    const from = clampIndex(start, value.length)
+    const to = Math.max(from, clampIndex(end, value.length))
+    textarea.setSelectionRange(from, to)
+    if (scroll) scrollPositionIntoView(from)
+    notifyCursor()
+  }
+
+  function selectAll() {
+    focusEditor()
+    textarea.select()
+    notifyCursor()
+    return true
   }
 
   /**
@@ -524,18 +374,13 @@ export function initEditor(ctx = {}) {
       textarea.setSelectionRange(0, 0)
       textarea.scrollTop = 0
       silent = false
-      if (findbar && !findbar.hidden) closeFind()
       notifyCursor()
     },
     getContent: () => textarea.value,
-    focus: () => {
-      try {
-        textarea.focus({ preventScroll: true })
-      } catch {
-        textarea.focus()
-      }
-    },
+    focus: focusEditor,
     getSelection,
+    selectRange,
+    selectAll,
     replaceRange,
     appendToEnd,
     /** 撤销上一次编辑（execCommand 路径写入的内容在原生撤销栈里） */
@@ -547,13 +392,17 @@ export function initEditor(ctx = {}) {
         return false
       }
     },
-    openFind,
-    closeFind,
-    isFindOpen: () => Boolean(findbar && !findbar.hidden),
+    redo: () => {
+      textarea.focus({ preventScroll: true })
+      try {
+        return document.execCommand('redo')
+      } catch {
+        return false
+      }
+    },
     setScrollRatio,
     getScrollRatio,
     applyWordWrap,
     getCursor: lineColumn,
-    getFindInfo: () => ({ total: find.matches.length, index: find.index, query: find.query }),
   }
 }

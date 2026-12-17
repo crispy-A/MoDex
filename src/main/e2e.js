@@ -10,7 +10,7 @@ const fs = require('node:fs')
 const fsp = fs.promises
 const path = require('node:path')
 const http = require('node:http')
-const { Menu } = require('electron')
+const { Menu, clipboard, app } = require('electron')
 const pkg = require('../../package.json')
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -128,6 +128,36 @@ async function runE2E({ win, cli, paths }) {
   }
 
   const count = (script) => run(`count:${script.slice(0, 24)}`, `return ${script}`)
+
+  /**
+   * 用同目录临时文件 + rename 原子替换文件（模拟外部编辑器 / 保存器的原子写入）。
+   * Windows 下 rename 覆盖偶发被占用（EPERM/EACCES/EBUSY）时短暂重试；临时文件始终清理。
+   */
+  const atomicReplace = async (filePath, content) => {
+    const tmpPath = path.join(
+      path.dirname(filePath),
+      `.${path.basename(filePath)}.e2e-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.tmp`
+    )
+    await fsp.writeFile(tmpPath, content, 'utf8')
+    try {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+          await fsp.rename(tmpPath, filePath)
+          return
+        } catch (err) {
+          const retryable = err && ['EPERM', 'EACCES', 'EBUSY'].includes(err.code)
+          if (!retryable || attempt === 5) throw err
+          await delay(80 * (attempt + 1))
+        }
+      }
+    } finally {
+      await fsp.rm(tmpPath, { force: true }).catch(() => {})
+    }
+  }
+
+  /** 崩溃关窗回归期间临时阻止 app.quit（关掉最后一个窗口会触发 window-all-closed），
+   *  等 results.json 写完后由 main.js 的 finally 正常退出 */
+  let crashQuitHold = null
 
   /** 打开应用菜单（带重试：窗口失焦/截图时序可能让菜单自动关闭） */
   const openAppMenu = async (name) => {
@@ -694,6 +724,134 @@ async function runE2E({ win, cli, paths }) {
       assert('编辑模式显示编辑器', editMode && editMode.editorDisplay !== 'none', editMode && editMode.editorDisplay)
       await shot('05-edit-light')
 
+      // 4.1 实时渲染模式：Ctrl+4 进入，隐藏三态切换，输入「# 标题」+ 回车自动渲染 H1
+      const liveRender = await run(
+        'live-render-heading',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         editor.dispatchEvent(new KeyboardEvent('keydown', { key: '4', code: 'Digit4', ctrlKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 420));
+         const app = document.getElementById('app');
+         const mode = app.dataset.view;
+         const switchDisplay = getComputedStyle(document.getElementById('view-switch')).display;
+         const liveDisplay = getComputedStyle(document.getElementById('live-editor')).display;
+         const textareaDisplay = getComputedStyle(document.getElementById('editor')).display;
+         const previewDisplay = getComputedStyle(document.getElementById('preview-pane')).display;
+         const content = document.querySelector('#live-editor .cm-content');
+         const original = window.__qm.getState().content;
+         const beforeBlocks = document.querySelectorAll('#live-editor .live-block').length;
+         window.__liveOriginal = original;
+         if (!content) return { mode, switchDisplay, liveDisplay, textareaDisplay, previewDisplay, beforeBlocks, error: 'missing-cm-content' };
+         content.focus();
+         await window.__qm.setSelection(0, 0);
+         await new Promise((resolve) => setTimeout(resolve, 90));
+         document.execCommand('insertText', false, '# 标题');
+         await new Promise((resolve) => setTimeout(resolve, 160));
+         content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 420));
+         const state = window.__qm.getState();
+         const headings = Array.from(document.querySelectorAll('#live-editor .live-block h1')).map((el) => el.textContent);
+         return {
+           mode,
+           switchDisplay,
+           liveDisplay,
+           textareaDisplay,
+           previewDisplay,
+           beforeBlocks,
+           prefixOk: state.content.startsWith('# 标题' + String.fromCharCode(10)),
+           headings,
+           dirty: state.dirty,
+           renderedBlocks: document.querySelectorAll('#live-editor .live-block').length,
+         }`
+      )
+      assert('Ctrl+4 切换到实时渲染模式', liveRender && liveRender.mode === 'live', liveRender)
+      assert('实时模式隐藏编辑/分栏/预览三态切换', liveRender && liveRender.switchDisplay === 'none', liveRender && liveRender.switchDisplay)
+      assert(
+        '实时模式显示实时编辑器并隐藏 textarea 与预览',
+        liveRender &&
+          liveRender.liveDisplay !== 'none' &&
+          liveRender.textareaDisplay === 'none' &&
+          liveRender.previewDisplay === 'none',
+        liveRender
+      )
+      assert('实时模式已有非活动块被渲染', liveRender && liveRender.beforeBlocks > 0, liveRender && liveRender.beforeBlocks)
+      assert(
+        '实时渲染：输入 # 标题 后回车自动渲染 H1',
+        liveRender &&
+          liveRender.prefixOk === true &&
+          Array.isArray(liveRender.headings) &&
+          liveRender.headings.includes('标题'),
+        liveRender
+      )
+      assert('实时渲染输入后文档标记为未保存', liveRender && liveRender.dirty === true, liveRender && liveRender.dirty)
+      await shot('28-live-render')
+
+      const liveUndo = await run(
+        'live-undo-heading',
+        `const content = document.querySelector('#live-editor .cm-content');
+         let attempts = 0;
+         let restored = false;
+         for (let i = 0; i < 4; i += 1) {
+           content.focus();
+           content.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true }));
+           await new Promise((resolve) => setTimeout(resolve, 240));
+           attempts += 1;
+           if (window.__qm.getState().content === window.__liveOriginal) {
+             restored = true;
+             break;
+           }
+         }
+         return { attempts, restored, dirty: window.__qm.getState().dirty }`
+      )
+      assert('实时渲染：Ctrl+Z 撤销输入并恢复原文档', liveUndo && liveUndo.restored === true && liveUndo.dirty === false, liveUndo)
+
+      const liveFind = await run(
+        'live-find',
+        `const content = document.querySelector('#live-editor .cm-content');
+         content.focus();
+         content.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 320));
+         const bar = document.getElementById('findbar');
+         const visible = !bar.hasAttribute('hidden');
+         const input = document.getElementById('find-input');
+         input.value = 'MoDex';
+         input.dispatchEvent(new Event('input', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const countText = (document.getElementById('find-count') || {}).textContent || '';
+         input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 220));
+         return { visible, countText, hiddenAfterEsc: bar.hasAttribute('hidden') }`
+      )
+      assert(
+        '实时渲染模式：共享查找栏可打开并统计匹配',
+        liveFind && liveFind.visible === true && /\d/.test(liveFind.countText) && liveFind.countText.includes('/') && liveFind.hiddenAfterEsc === true,
+        liveFind
+      )
+
+      const liveBack = await run(
+        'live-back-to-split',
+        `await window.__qm.setViewMode('split');
+         await new Promise((resolve) => setTimeout(resolve, 280));
+         const app = document.getElementById('app');
+         return {
+           mode: app.dataset.view,
+           switchDisplay: getComputedStyle(document.getElementById('view-switch')).display,
+           textareaDisplay: getComputedStyle(document.getElementById('editor')).display,
+           previewDisplay: getComputedStyle(document.getElementById('preview-pane')).display,
+           contentMatches: document.getElementById('editor').value === window.__qm.getState().content,
+         }`
+      )
+      assert(
+        '实时模式切回分栏恢复三态切换与编辑器',
+        liveBack &&
+          liveBack.mode === 'split' &&
+          liveBack.switchDisplay !== 'none' &&
+          liveBack.textareaDisplay !== 'none' &&
+          liveBack.previewDisplay !== 'none' &&
+          liveBack.contentMatches === true,
+        liveBack
+      )
+
       // 5. 深色主题 + 全局快捷键
       await run('theme-dark', `await window.__qm.setTheme('dark'); await window.__qm.setViewMode('split'); return true`)
       await delay(300)
@@ -931,6 +1089,91 @@ async function runE2E({ win, cli, paths }) {
         reloadedFromBar
       )
 
+      // 7.0b 当前文件监听：父目录 + basename 过滤 —— 原子替换（tmp+rename）与删除重建后仍应触发自动重载
+      // 回归点：旧实现直接 fs.watch(文件)，rename 替换 / 删除重建后 watcher 失效，外部修改不再被感知
+      const externalAtomicMarker = `EXTERNAL_ATOMIC_${Date.now()}`
+      const diskBeforeAtomic = await fsp.readFile(sampleFile, 'utf8')
+      try {
+        await atomicReplace(sampleFile, `${diskBeforeAtomic}\n\n${externalAtomicMarker}\n`)
+        const atomicReloaded = await waitUntil(
+          'external-atomic-replace-reload',
+          `const content = document.getElementById('editor').value;
+           return content.includes(${JSON.stringify(externalAtomicMarker)})
+             ? { dirty: window.__qm.getState().dirty }
+             : null`
+        )
+        assert(
+          '外部原子替换（tmp+rename）后当前文件仍自动重载',
+          atomicReloaded && atomicReloaded.dirty === false,
+          atomicReloaded
+        )
+        // 恢复原内容（同样走原子替换），等待编辑器自动重载回原文档，避免影响后续断言
+        await atomicReplace(sampleFile, diskBeforeAtomic)
+        const atomicRestored = await waitUntil(
+          'external-atomic-replace-restore',
+          `return document.getElementById('editor').value === ${JSON.stringify(diskBeforeAtomic)}
+             ? { dirty: window.__qm.getState().dirty }
+             : null`
+        )
+        assert(
+          '原子替换后恢复原内容：自动重载回原文档且保持干净',
+          atomicRestored && atomicRestored.dirty === false,
+          atomicRestored
+        )
+
+        // 删除 → 重建：父目录监听仍能感知（删除先显示提示条，重建后干净文档自动重载并收起提示条）
+        const externalRecreateMarker = `EXTERNAL_RECREATE_${Date.now()}`
+        await fsp.rm(sampleFile, { force: true })
+        const deletedBar = await waitUntil(
+          'external-delete-bar',
+          `const bar = document.getElementById('file-change-bar');
+           if (!bar || bar.hasAttribute('hidden')) return null;
+           return {
+             kind: bar.dataset.kind || '',
+             text: (document.getElementById('file-change-text') || {}).textContent || '',
+           }`
+        )
+        assert(
+          '删除当前文件后父目录监听仍有效：提示条显示已从磁盘删除',
+          deletedBar && deletedBar.kind === 'deleted' && /删除/.test(deletedBar.text || ''),
+          deletedBar
+        )
+        await atomicReplace(sampleFile, `${diskBeforeAtomic}\n\n${externalRecreateMarker}\n`)
+        const recreatedReloaded = await waitUntil(
+          'external-recreate-reload',
+          `const bar = document.getElementById('file-change-bar');
+           const content = document.getElementById('editor').value;
+           return bar && bar.hasAttribute('hidden') && content.includes(${JSON.stringify(externalRecreateMarker)})
+             ? { dirty: window.__qm.getState().dirty }
+             : null`
+        )
+        assert(
+          '删除后重建文件：自动重载新内容并隐藏提示条',
+          recreatedReloaded && recreatedReloaded.dirty === false,
+          recreatedReloaded
+        )
+        await atomicReplace(sampleFile, diskBeforeAtomic)
+        const recreateRestored = await waitUntil(
+          'external-recreate-restore',
+          `return document.getElementById('editor').value === ${JSON.stringify(diskBeforeAtomic)}
+             ? { dirty: window.__qm.getState().dirty }
+             : null`
+        )
+        assert(
+          '删除重建回归后恢复原内容：文档保持干净',
+          recreateRestored && recreateRestored.dirty === false,
+          recreateRestored
+        )
+      } catch (err) {
+        fail('external-atomic-recreate', err)
+        // 兜底：无论哪一步失败都把磁盘内容恢复为回归前的内容，避免影响后续步骤
+        await atomicReplace(sampleFile, diskBeforeAtomic).catch(() => {})
+        await waitUntil(
+          'external-atomic-restore-fallback',
+          `return document.getElementById('editor').value === ${JSON.stringify(diskBeforeAtomic)}`
+        )
+      }
+
       // 7.1 自动保存：切换文件时落盘
       const switchMarker = `AUTO_SAVE_SWITCH_${Date.now()}`
       const otherFile = path.join(path.dirname(sampleFile), '欢迎.md')
@@ -995,6 +1238,27 @@ async function runE2E({ win, cli, paths }) {
         fail('read-autosave-close-doc', err)
         assert('关闭文档时自动保存', false, String(err.message))
       }
+
+      // 7.2b saveImage API 安全回归：无活动文档时必须拒绝写入（只允许当前活动文档目录）
+      const validTinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+      const saveImageNoDoc = await run(
+        'save-image-no-doc',
+        `const valid = ${JSON.stringify(validTinyPngBase64)};
+         const dir = ${JSON.stringify(rootDir)};
+         const activeDir = await window.api.saveImage(dir, 'image/png', valid);
+         const emptyDir = await window.api.saveImage('', 'image/png', valid);
+         const relativeDir = await window.api.saveImage('assets', 'image/png', valid);
+         return { activeDir, emptyDir, relativeDir };`
+      )
+      assert(
+        '无活动文档时保存图片被拒绝（活动目录 EACCES、空/相对路径 EINVAL）',
+        saveImageNoDoc &&
+          saveImageNoDoc.activeDir && saveImageNoDoc.activeDir.ok === false && saveImageNoDoc.activeDir.code === 'EACCES' &&
+          saveImageNoDoc.emptyDir && saveImageNoDoc.emptyDir.ok === false && saveImageNoDoc.emptyDir.code === 'EINVAL' &&
+          saveImageNoDoc.relativeDir && saveImageNoDoc.relativeDir.ok === false && saveImageNoDoc.relativeDir.code === 'EINVAL',
+        saveImageNoDoc
+      )
 
       // 重新打开示例文档，继续后续步骤
       await run('reopen-sample-after-autosave', `await window.__qm.openPath(${JSON.stringify(sampleFile)}); return true`)
@@ -1089,6 +1353,74 @@ async function runE2E({ win, cli, paths }) {
          }`
       )
       assert('Ctrl+Z 撤销图片引用后文档回到干净状态', pasteCleanup && pasteCleanup.restored === true && pasteCleanup.clean === true, pasteCleanup)
+
+      // 7c. saveImage API 级安全回归：只允许当前活动文档所在目录；非法入参 / 超大 base64 在解码前拒绝
+      const saveImageGuard = await run(
+        'save-image-guard',
+        `const valid = ${JSON.stringify(validTinyPngBase64)};
+         const activeDir = ${JSON.stringify(path.dirname(sampleFile))};
+         const subDir = ${JSON.stringify(path.join(rootDir, '子目录'))};
+         const otherRoot = ${JSON.stringify(path.join(path.dirname(rootDir), '第二工作区'))};
+         const okResult = await window.api.saveImage(activeDir, 'image/png', valid);
+         const subResult = await window.api.saveImage(subDir, 'image/png', valid);
+         const otherResult = await window.api.saveImage(otherRoot, 'image/png', valid);
+         const relativeResult = await window.api.saveImage('assets', 'image/png', valid);
+         const emptyResult = await window.api.saveImage('', 'image/png', valid);
+         const badBase64 = await window.api.saveImage(activeDir, 'image/png', 'not-base64!!!');
+         const badMime = await window.api.saveImage(activeDir, 'image/x-icon', valid);
+         // 28,000,000 个 base64 字符 ≈ 21 MB > 20 MB 上限：应在解码前按长度直接 IMAGE_TOO_LARGE
+         const hugeResult = await window.api.saveImage(activeDir, 'image/png', 'A'.repeat(28000000));
+         return { okResult, subResult, otherResult, relativeResult, emptyResult, badBase64, badMime, hugeResult };`
+      )
+      let saveImageDisk = null
+      if (saveImageGuard && saveImageGuard.okResult && saveImageGuard.okResult.ok) {
+        const createdPath = saveImageGuard.okResult.path
+        try {
+          const stat = await fsp.stat(createdPath)
+          saveImageDisk = {
+            created: path.basename(createdPath),
+            size: stat.size,
+            relative: saveImageGuard.okResult.relative,
+          }
+        } catch (err) {
+          saveImageDisk = { error: String((err && err.message) || err) }
+        }
+        await fsp.rm(createdPath, { force: true }).catch(() => {})
+      }
+      assert(
+        '保存图片白名单：活动文档目录成功落盘，其它根 / 子目录返回 EACCES',
+        saveImageGuard &&
+          saveImageGuard.okResult && saveImageGuard.okResult.ok === true &&
+          /^assets\/paste-\d{8}-\d{6}-[0-9a-f]{6}\.png$/.test(saveImageGuard.okResult.relative || '') &&
+          saveImageDisk && !saveImageDisk.error && saveImageDisk.size === 70 &&
+          saveImageGuard.subResult && saveImageGuard.subResult.ok === false && saveImageGuard.subResult.code === 'EACCES' &&
+          saveImageGuard.otherResult && saveImageGuard.otherResult.ok === false && saveImageGuard.otherResult.code === 'EACCES',
+        {
+          flow: saveImageGuard && {
+            ok: saveImageGuard.okResult && saveImageGuard.okResult.ok,
+            relative: saveImageGuard.okResult && saveImageGuard.okResult.relative,
+            sub: saveImageGuard.subResult,
+            other: saveImageGuard.otherResult,
+          },
+          disk: saveImageDisk,
+        }
+      )
+      assert(
+        '保存图片参数校验：空/相对目录 EINVAL，非法 base64 EINVAL，未知 MIME 拒绝，超 20MB 在解码前 IMAGE_TOO_LARGE',
+        saveImageGuard &&
+          saveImageGuard.relativeResult && saveImageGuard.relativeResult.ok === false && saveImageGuard.relativeResult.code === 'EINVAL' &&
+          saveImageGuard.emptyResult && saveImageGuard.emptyResult.ok === false && saveImageGuard.emptyResult.code === 'EINVAL' &&
+          saveImageGuard.badBase64 && saveImageGuard.badBase64.ok === false && saveImageGuard.badBase64.code === 'EINVAL' &&
+          saveImageGuard.badMime && saveImageGuard.badMime.ok === false && saveImageGuard.badMime.code === 'UNSUPPORTED_IMAGE' &&
+          saveImageGuard.hugeResult && saveImageGuard.hugeResult.ok === false && saveImageGuard.hugeResult.code === 'IMAGE_TOO_LARGE',
+        saveImageGuard && {
+          relative: saveImageGuard.relativeResult && saveImageGuard.relativeResult.code,
+          empty: saveImageGuard.emptyResult && saveImageGuard.emptyResult.code,
+          badBase64: saveImageGuard.badBase64 && saveImageGuard.badBase64.code,
+          badMime: saveImageGuard.badMime && saveImageGuard.badMime.code,
+          huge: saveImageGuard.hugeResult && saveImageGuard.hugeResult.code,
+        }
+      )
 
       // 8. 右键菜单
       const contextTest = await run(
@@ -1671,6 +2003,42 @@ async function runE2E({ win, cli, paths }) {
         errorFlow && { status: errorFlow.status, text: errorFlow.text.slice(0, 160), retry: errorFlow.retry }
       )
 
+      // 提前 EOF：mock 只发一段 delta 就断开、不发任何终态事件 → 必须显示可重试的 NETWORK 错误卡（不是成功）
+      const eofFlow = await run(
+        'ai-premature-eof',
+        `const composer = document.getElementById('ai-composer');
+         composer.value = '触发提前结束';
+         composer.dispatchEvent(new Event('input', { bubbles: true }));
+         document.getElementById('ai-send').click();
+         let last = null;
+         for (let i = 0; i < 120; i += 1) {
+           await new Promise((resolve) => setTimeout(resolve, 150));
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           last = articles[articles.length - 1] || null;
+           if (last && last.dataset.status !== 'streaming') break;
+         }
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const card = last ? last.querySelector('.ai-error-card') : null;
+         return {
+           status: last ? last.dataset.status : '',
+           errorCode: card ? card.dataset.errorCode || '' : '',
+           errorText: card ? ((card.querySelector('.ai-error-message') || {}).textContent || '') : '',
+           retry: Boolean(last && [...last.querySelectorAll('button')].some((button) => (button.textContent || '').includes('重试'))),
+           partialText: last ? ((last.querySelector('.ai-msg-body') || {}).textContent || '') : '',
+           hadSuccessActions: Boolean(last && last.querySelector('.ai-msg-action')),
+         }`
+      )
+      assert(
+        '提前 EOF（delta 后直接断开）：显示可重试的 NETWORK 错误卡，而非把半截回答当成功',
+        eofFlow &&
+          eofFlow.status === 'error' &&
+          eofFlow.errorCode === 'NETWORK' &&
+          eofFlow.errorText.includes('连接提前结束，回答可能不完整，请重试') &&
+          eofFlow.retry === true &&
+          eofFlow.partialText.includes('回答到一半'),
+        eofFlow
+      )
+
       const historyFlow = await run(
         'ai-history',
         `document.getElementById('ai-new-chat').click();
@@ -1834,7 +2202,7 @@ async function runE2E({ win, cli, paths }) {
         aiSettingsPersisted
       )
 
-      // 9.6b AI 指令：快捷卡片由指令列表渲染（含内置 10 条），自定义指令可持久化并出现在卡片 / 右键菜单
+      // 9.6b AI 指令：快捷卡片由指令列表渲染（含内置 11 条），自定义指令可持久化并出现在卡片 / 右键菜单
       const commandCards = await run(
         'ai-command-cards',
         `const cards = [...document.querySelectorAll('#ai-command-list [data-ai-command]')];
@@ -1846,9 +2214,9 @@ async function runE2E({ win, cli, paths }) {
          }`
       )
       assert(
-        '欢迎区快捷卡片按指令列表渲染（内置 10 条，旧 data-quick-prompt 别名保留）',
+        '欢迎区快捷卡片按指令列表渲染（内置 11 条，旧 data-quick-prompt 别名保留）',
         commandCards &&
-          commandCards.total >= 10 &&
+          commandCards.total >= 11 &&
           commandCards.ids.includes('builtin:polish') &&
           commandCards.ids.includes('builtin:translate-en') &&
           ['summary', 'outline', 'polish'].every((alias) => commandCards.legacyAliases.includes(alias)),
@@ -2037,6 +2405,61 @@ async function runE2E({ win, cli, paths }) {
           undoWorked: reviewSelectionFlow.undoWorked,
           sample: String(reviewSelectionFlow.afterKeep || '').slice(0, 120),
         }
+      )
+
+      // 实时渲染模式下的 AI 选区与审阅层（只验证进入 / 丢弃，不改文档）
+      const liveReviewFlow = await run(
+        'ai-review-live',
+        `await window.__qm.setViewMode('live');
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const state0 = window.__qm.getState();
+         const needle = '苟且';
+         const start = state0.content.indexOf(needle);
+         const content = document.querySelector('#live-editor .cm-content');
+         if (content) content.focus();
+         await window.__qm.setSelection(start, start + needle.length);
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const card = document.querySelector('#ai-command-list [data-ai-command="e2e-formal"]');
+         const cardDisabled = card ? card.disabled : null;
+         if (card && !card.disabled) card.click();
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const layer = document.getElementById('ai-review-layer');
+         const liveHost = document.getElementById('live-editor');
+         const loadingVisible = !!layer && !layer.hidden;
+         const liveHidden = getComputedStyle(liveHost).visibility === 'hidden';
+         const liveLocked = liveHost.getAttribute('data-locked') === 'true';
+         const startedAt = Date.now();
+         let ready = false;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 200));
+           if (layer && layer.querySelector('[data-review-action="keep"]')) { ready = true; break; }
+           if (layer && layer.querySelector('[data-review-action="discard"]') && !layer.querySelector('[data-review-action="keep"]')) break;
+         }
+         const scopeLabel = layer ? ((layer.querySelector('.ai-review-scope') || {}).textContent || '') : '';
+         const discardBtn = layer ? layer.querySelector('[data-review-action="discard"]') : null;
+         if (discardBtn) discardBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 350));
+         const layerGone = !document.getElementById('ai-review-layer') || document.getElementById('ai-review-layer').hidden;
+         const liveBack = getComputedStyle(liveHost).visibility !== 'hidden' && liveHost.getAttribute('data-locked') !== 'true';
+         const unchanged = window.__qm.getState().content === state0.content;
+         await window.__qm.setViewMode('split');
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         return { cardDisabled, loadingVisible, liveHidden, liveLocked, ready, scopeLabel, layerGone, liveBack, unchanged, mode: window.__qm.getState().viewMode }`
+      )
+      assert(
+        '实时渲染模式：AI 选区可进入审阅态（实时编辑器隐藏并锁定），丢弃后恢复',
+        liveReviewFlow &&
+          liveReviewFlow.cardDisabled === false &&
+          liveReviewFlow.loadingVisible === true &&
+          liveReviewFlow.liveHidden === true &&
+          liveReviewFlow.liveLocked === true &&
+          liveReviewFlow.ready === true &&
+          liveReviewFlow.scopeLabel === '选中内容' &&
+          liveReviewFlow.layerGone === true &&
+          liveReviewFlow.liveBack === true &&
+          liveReviewFlow.unchanged === true &&
+          liveReviewFlow.mode === 'split',
+        liveReviewFlow
       )
 
       // 「撤销」：恢复原文并退出审阅态，文档不脏
@@ -2461,7 +2884,7 @@ async function runE2E({ win, cli, paths }) {
       )
       assert(
         '清理自定义指令后快捷卡片回到内置列表；示例文档已恢复原文',
-        commandCardsCleanup && commandCardsCleanup.count >= 10 && commandCardsCleanup.docRestored === true,
+        commandCardsCleanup && commandCardsCleanup.count >= 11 && commandCardsCleanup.docRestored === true,
         commandCardsCleanup
       )
 
@@ -2676,6 +3099,606 @@ async function runE2E({ win, cli, paths }) {
       )
       assert('切换文档时审阅态自动撤销，原文档未被修改', reviewSwitchFlow && reviewSwitchFlow.reviewing === true && reviewSwitchFlow.other === true && reviewSwitchFlow.layerGone === true && reviewSwitchFlow.editorBack === true && reviewSwitchFlow.sampleUnchanged === true, reviewSwitchFlow)
 
+      // 9.6d 续写（builtin:continue）：document + append → 审阅层只在文末追加；保留后原文完整在前、
+      //      续写按 appendDocument 语义追加；Ctrl+Z 一次回退；请求附带整篇文档
+      const reviewAppendFlow = await run(
+        'ai-review-append-continue',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         const editor = document.getElementById('editor');
+         const before = editor.value;
+         editor.focus();
+         editor.setSelectionRange(0, 0);
+         editor.dispatchEvent(new Event('select', { bubbles: true }));
+         await sleep(300);
+         const card = document.querySelector('#ai-command-list [data-ai-command="builtin:continue"]');
+         const cardDisabled = card ? card.disabled : null;
+         if (card && !card.disabled) card.click();
+         // 点击后审阅层应同步进入 loading（render 发生在 await 请求之前）
+         const layerLoading = document.getElementById('ai-review-layer');
+         const loading = {
+           visible: !!layerLoading && !layerLoading.hidden,
+           status: layerLoading ? layerLoading.dataset.reviewStatus || '' : '',
+           mode: layerLoading ? layerLoading.dataset.reviewMode || '' : '',
+           scopeLabel: layerLoading ? ((layerLoading.querySelector('.ai-review-scope') || {}).textContent || '') : '',
+           editorLocked: editor.getAttribute('data-locked') === 'true',
+         };
+         let ready = false;
+         const startedAt = Date.now();
+         while (Date.now() - startedAt < 15000) {
+           await sleep(150);
+           const current = document.getElementById('ai-review-layer');
+           if (current && current.dataset.reviewStatus === 'ready') { ready = true; break; }
+           if (current && current.dataset.reviewStatus === 'empty') break;
+         }
+         const layer = document.getElementById('ai-review-layer');
+         const scope = layer ? layer.querySelector('.ai-review-scope') : null;
+         const hunks = layer ? [...layer.querySelectorAll('[data-review-hunk]')] : [];
+         const removes = layer ? [...layer.querySelectorAll('.ai-review-line.is-remove')] : [];
+         const adds = layer ? [...layer.querySelectorAll('.ai-review-line.is-add')] : [];
+         const addTexts = adds.map((node) => (node.querySelector('.ai-review-text') || {}).textContent || '');
+         const actions = layer ? [...layer.querySelectorAll('[data-review-action]')].map((node) => node.dataset.reviewAction) : [];
+         const keepBtn = layer ? layer.querySelector('[data-review-action="keep"]') : null;
+         const keepLabel = keepBtn ? keepBtn.textContent : '';
+         const keepEnabled = keepBtn ? !keepBtn.disabled : null;
+         const result = {
+           cardDisabled,
+           loading,
+           ready,
+           layerStatus: layer ? layer.dataset.reviewStatus || '' : '',
+           layerMode: layer ? layer.dataset.reviewMode || '' : '',
+           scopeLabel: scope ? scope.textContent : '',
+           scopeMode: scope ? scope.dataset.reviewMode || '' : '',
+           hunkCount: hunks.length,
+           removeCount: removes.length,
+           addCount: adds.length,
+           addTexts,
+           actions,
+           keepLabel,
+           keepEnabled,
+           editorLocked: editor.getAttribute('data-locked') === 'true',
+           editorUnchangedBeforeKeep: editor.value === before,
+           beforeEndsWith: before.endsWith('\\n\\n') ? 'blank-line' : before.endsWith('\\n') ? 'newline' : 'none',
+           beforeLength: before.length,
+         };
+         if (keepBtn && !keepBtn.disabled) keepBtn.click();
+         await sleep(500);
+         const reply = '路面的光被拉成细线，像一串没说完的话。';
+         const separator = before.endsWith('\\n\\n') ? '' : before.endsWith('\\n') ? '\\n' : '\\n\\n';
+         const expected = before + separator + reply;
+         const afterKeep = editor.value;
+         result.appendSemantics = afterKeep === expected;
+         result.originalPrefixKept = afterKeep.startsWith(before);
+         result.appendedLength = afterKeep.length - before.length;
+         result.appendedTail = afterKeep.slice(before.length);
+         result.layerGone = !document.getElementById('ai-review-layer') || document.getElementById('ai-review-layer').hidden;
+         result.toastUndo = Boolean(document.querySelector('#toasts .toast-action'));
+         result.toastTexts = [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || '').slice(-2);
+         editor.focus();
+         document.execCommand('undo');
+         await sleep(360);
+         result.undoWorked = editor.value === before;
+         result.dirtyAfterUndo = document.getElementById('app').dataset.dirty;
+         if (!result.undoWorked) {
+           // 兜底：撤销未生效时恢复原文，避免污染后续用例（断言仍会失败）
+           editor.value = before;
+           editor.dispatchEvent(new Event('input', { bubbles: true }));
+           await sleep(160);
+           result.fallbackRestored = editor.value === before && document.getElementById('app').dataset.dirty === 'false';
+         }
+         editor.setSelectionRange(0, 0);
+         return result;`
+      )
+      const appendRequest = await readMockLastRequest()
+      assert(
+        '续写（builtin:continue）按 document+append 进入审阅态：附带整篇文档、作用域「追加到文末」、只有新增行无删除行',
+        reviewAppendFlow &&
+          reviewAppendFlow.cardDisabled === false &&
+          reviewAppendFlow.loading.visible === true &&
+          reviewAppendFlow.loading.status === 'loading' &&
+          reviewAppendFlow.loading.mode === 'append' &&
+          reviewAppendFlow.loading.scopeLabel === '追加到文末' &&
+          reviewAppendFlow.loading.editorLocked === true &&
+          reviewAppendFlow.ready === true &&
+          reviewAppendFlow.layerStatus === 'ready' &&
+          reviewAppendFlow.layerMode === 'append' &&
+          reviewAppendFlow.scopeLabel === '追加到文末' &&
+          reviewAppendFlow.scopeMode === 'append' &&
+          reviewAppendFlow.hunkCount >= 1 &&
+          reviewAppendFlow.removeCount === 0 &&
+          reviewAppendFlow.addCount >= 1 &&
+          reviewAppendFlow.addTexts.some((text) => text.includes('路面的光被拉成细线')) &&
+          reviewAppendFlow.actions.includes('keep') &&
+          reviewAppendFlow.actions.includes('discard') &&
+          reviewAppendFlow.actions.includes('redo') &&
+          /保留全部/.test(reviewAppendFlow.keepLabel || '') &&
+          reviewAppendFlow.keepEnabled === true &&
+          reviewAppendFlow.editorLocked === true &&
+          reviewAppendFlow.editorUnchangedBeforeKeep === true &&
+          appendRequest &&
+          appendRequest.isCommand === true &&
+          appendRequest.hasContext === true &&
+          appendRequest.contextName === '示例.md' &&
+          appendRequest.contextChars === reviewAppendFlow.beforeLength &&
+          /只输出改写后的正文/.test(appendRequest.userText || '') &&
+          !/完整文档/.test(appendRequest.userText || ''),
+        {
+          flow: reviewAppendFlow && {
+            loading: reviewAppendFlow.loading,
+            layerStatus: reviewAppendFlow.layerStatus,
+            layerMode: reviewAppendFlow.layerMode,
+            scopeLabel: reviewAppendFlow.scopeLabel,
+            hunkCount: reviewAppendFlow.hunkCount,
+            removeCount: reviewAppendFlow.removeCount,
+            addCount: reviewAppendFlow.addCount,
+            keepLabel: reviewAppendFlow.keepLabel,
+            addTexts: reviewAppendFlow.addTexts,
+          },
+          request: appendRequest && {
+            isCommand: appendRequest.isCommand,
+            hasContext: appendRequest.hasContext,
+            contextName: appendRequest.contextName,
+            contextChars: appendRequest.contextChars,
+            userText: String(appendRequest.userText || '').slice(0, 60),
+          },
+        }
+      )
+      assert(
+        '续写「保留全部」：原文完整保留在前、续写内容按 append 语义追加到文末；Ctrl+Z 一次恢复原文且文档干净',
+        reviewAppendFlow &&
+          reviewAppendFlow.beforeEndsWith === 'newline' &&
+          reviewAppendFlow.appendSemantics === true &&
+          reviewAppendFlow.originalPrefixKept === true &&
+          reviewAppendFlow.appendedTail === '\n路面的光被拉成细线，像一串没说完的话。' &&
+          reviewAppendFlow.layerGone === true &&
+          reviewAppendFlow.toastUndo === true &&
+          reviewAppendFlow.undoWorked === true &&
+          reviewAppendFlow.dirtyAfterUndo === 'false',
+        reviewAppendFlow && {
+          beforeEndsWith: reviewAppendFlow.beforeEndsWith,
+          appendSemantics: reviewAppendFlow.appendSemantics,
+          originalPrefixKept: reviewAppendFlow.originalPrefixKept,
+          appendedLength: reviewAppendFlow.appendedLength,
+          appendedTail: reviewAppendFlow.appendedTail,
+          layerGone: reviewAppendFlow.layerGone,
+          toastUndo: reviewAppendFlow.toastUndo,
+          toastTexts: reviewAppendFlow.toastTexts,
+          undoWorked: reviewAppendFlow.undoWorked,
+          dirtyAfterUndo: reviewAppendFlow.dirtyAfterUndo,
+          fallbackRestored: reviewAppendFlow.fallbackRestored,
+        }
+      )
+
+      // 9.6e 写回边界：incomplete（截断）不写回且会话持久化保留；空回复不进审阅；>5000 行 oversize 显式确认
+      const incompleteFlow = await run(
+        'ai-incomplete-writeback',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         document.getElementById('ai-new-chat').click();
+         await sleep(300);
+         const editor = document.getElementById('editor');
+         const before = editor.value;
+         await window.__qm.setAiCustomCommands([
+           { id: 'e2e-incomplete', label: '截断写回测试', prompt: '触发截断写回：请继续写一段。', scope: 'document', apply: 'append' },
+         ]);
+         await sleep(450);
+         const card = document.querySelector('#ai-command-list [data-ai-command="e2e-incomplete"]');
+         const cardDisabled = card ? card.disabled : null;
+         if (card && !card.disabled) card.click();
+         let last = null;
+         for (let i = 0; i < 120; i += 1) {
+           await sleep(150);
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           last = articles[articles.length - 1] || null;
+           if (last && last.dataset.status !== 'streaming') break;
+         }
+         await sleep(600);
+         const layer = document.getElementById('ai-review-layer');
+         const result = {
+           cardDisabled,
+           status: last ? last.dataset.status : '',
+           articleText: last ? (last.textContent || '').slice(0, 200) : '',
+           usage: last ? ((last.querySelector('.ai-msg-usage') || {}).textContent || '') : '',
+           toasts: [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || ''),
+           layerGone: !layer || layer.hidden,
+           reviewStatus: layer ? layer.dataset.reviewStatus || '' : '',
+           reviewHunkCount: layer ? layer.querySelectorAll('[data-review-hunk]').length : 0,
+           reviewingFlag: document.getElementById('app').getAttribute('data-ai-reviewing'),
+           editorUnchanged: editor.value === before,
+           dirty: document.getElementById('app').dataset.dirty,
+           hasMockPartial: editor.value.includes('路面的光被拉成细线'),
+           persisted: null,
+         };
+         // 会话持久化：轮询找到包含 incomplete 助手消息的会话（含截断原因与半截正文）
+         for (let i = 0; i < 25 && !result.persisted; i += 1) {
+           const listed = await window.api.ai.listSessions();
+           const summaries = (listed && listed.sessions) || [];
+           for (const summary of summaries) {
+             const got = await window.api.ai.getSession(summary.id);
+             const messages = (got && got.session && got.session.messages) || [];
+             const hit = messages.find((message) => message.role === 'assistant' && message.status === 'incomplete');
+             if (hit) {
+               result.persisted = {
+                 id: summary.id,
+                 title: summary.title,
+                 status: hit.status,
+                 incompleteReason: hit.incompleteReason || '',
+                 content: String(hit.content || '').slice(0, 60),
+               };
+               break;
+             }
+           }
+           if (!result.persisted) await sleep(200);
+         }
+         return result;`
+      )
+      assert(
+        'incomplete（回答被截断）的写回指令不写回：toast 提示、退出审阅、文档不变',
+        incompleteFlow &&
+          incompleteFlow.cardDisabled === false &&
+          incompleteFlow.status === 'incomplete' &&
+          incompleteFlow.toasts.some((text) => text.includes('回答被截断，未写回文档，请重试')) &&
+          incompleteFlow.layerGone === true &&
+          incompleteFlow.reviewStatus === '' &&
+          incompleteFlow.reviewHunkCount === 0 &&
+          incompleteFlow.reviewingFlag === null &&
+          incompleteFlow.editorUnchanged === true &&
+          incompleteFlow.hasMockPartial === false &&
+          incompleteFlow.dirty === 'false',
+        incompleteFlow && {
+          cardDisabled: incompleteFlow.cardDisabled,
+          status: incompleteFlow.status,
+          usage: incompleteFlow.usage,
+          toasts: incompleteFlow.toasts,
+          layerGone: incompleteFlow.layerGone,
+          reviewStatus: incompleteFlow.reviewStatus,
+          reviewingFlag: incompleteFlow.reviewingFlag,
+          editorUnchanged: incompleteFlow.editorUnchanged,
+          hasMockPartial: incompleteFlow.hasMockPartial,
+          dirty: incompleteFlow.dirty,
+        }
+      )
+      assert(
+        'incomplete 消息在面板标记 data-status="incomplete" 且随会话持久化（含截断原因与半截正文）',
+        incompleteFlow &&
+          incompleteFlow.status === 'incomplete' &&
+          /回答被截断/.test(incompleteFlow.articleText || '') &&
+          /回答被截断/.test(incompleteFlow.usage || '') &&
+          incompleteFlow.persisted &&
+          incompleteFlow.persisted.status === 'incomplete' &&
+          incompleteFlow.persisted.incompleteReason === 'max_output_tokens' &&
+          incompleteFlow.persisted.content.includes('路面的光被拉成细线'),
+        incompleteFlow && {
+          status: incompleteFlow.status,
+          usage: incompleteFlow.usage,
+          articleText: incompleteFlow.articleText,
+          persisted: incompleteFlow.persisted,
+        }
+      )
+
+      const emptyReplyFlow = await run(
+        'ai-empty-reply',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         document.getElementById('ai-new-chat').click();
+         await sleep(300);
+         const editor = document.getElementById('editor');
+         const before = editor.value;
+         await window.__qm.setAiCustomCommands([
+           { id: 'e2e-empty', label: '空回复测试', prompt: '触发空回复：请继续写一段。', scope: 'document', apply: 'append' },
+         ]);
+         await sleep(450);
+         const card = document.querySelector('#ai-command-list [data-ai-command="e2e-empty"]');
+         const cardDisabled = card ? card.disabled : null;
+         if (card && !card.disabled) card.click();
+         let last = null;
+         for (let i = 0; i < 120; i += 1) {
+           await sleep(150);
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           last = articles[articles.length - 1] || null;
+           if (last && last.dataset.status !== 'streaming') break;
+         }
+         await sleep(600);
+         const layer = document.getElementById('ai-review-layer');
+         return {
+           cardDisabled,
+           status: last ? last.dataset.status : '',
+           toasts: [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || ''),
+           layerGone: !layer || layer.hidden,
+           reviewStatus: layer ? layer.dataset.reviewStatus || '' : '',
+           reviewHunkCount: layer ? layer.querySelectorAll('[data-review-hunk]').length : 0,
+           reviewingFlag: document.getElementById('app').getAttribute('data-ai-reviewing'),
+           editorUnchanged: editor.value === before,
+           dirty: document.getElementById('app').dataset.dirty,
+           hasMockPartial: editor.value.includes('路面的光被拉成细线'),
+         };`
+      )
+      assert(
+        '空回复（剥壳后空白）不进入审阅态：toast「模型返回了空内容，未写回文档，请重试」、文档不变',
+        emptyReplyFlow &&
+          emptyReplyFlow.cardDisabled === false &&
+          emptyReplyFlow.status === 'done' &&
+          emptyReplyFlow.toasts.some((text) => text.includes('模型返回了空内容，未写回文档，请重试')) &&
+          emptyReplyFlow.layerGone === true &&
+          emptyReplyFlow.reviewStatus === '' &&
+          emptyReplyFlow.reviewHunkCount === 0 &&
+          emptyReplyFlow.reviewingFlag === null &&
+          emptyReplyFlow.editorUnchanged === true &&
+          emptyReplyFlow.hasMockPartial === false &&
+          emptyReplyFlow.dirty === 'false',
+        emptyReplyFlow
+      )
+
+      // 9.6f 提前 EOF（Agent 写回场景）：写回指令遇到提前 EOF 也不进入审阅态、不写回文档
+      const eofAgentFlow = await run(
+        'ai-premature-eof-agent',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         document.getElementById('ai-new-chat').click();
+         await sleep(300);
+         const editor = document.getElementById('editor');
+         const before = editor.value;
+         await window.__qm.setAiCustomCommands([
+           { id: 'e2e-eof-agent', label: '提前断开写回测试', prompt: '触发提前结束写回：请继续写一段。', scope: 'document', apply: 'append' },
+         ]);
+         await sleep(450);
+         const card = document.querySelector('#ai-command-list [data-ai-command="e2e-eof-agent"]');
+         const cardDisabled = card ? card.disabled : null;
+         if (card && !card.disabled) card.click();
+         let last = null;
+         for (let i = 0; i < 120; i += 1) {
+           await sleep(150);
+           const articles = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+           last = articles[articles.length - 1] || null;
+           if (last && last.dataset.status !== 'streaming') break;
+         }
+         await sleep(600);
+         const layer = document.getElementById('ai-review-layer');
+         const cardEl = last ? last.querySelector('.ai-error-card') : null;
+         return {
+           cardDisabled,
+           status: last ? last.dataset.status : '',
+           errorCode: cardEl ? cardEl.dataset.errorCode || '' : '',
+           errorText: cardEl ? ((cardEl.querySelector('.ai-error-message') || {}).textContent || '') : '',
+           toasts: [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || ''),
+           layerGone: !layer || layer.hidden,
+           reviewStatus: layer ? layer.dataset.reviewStatus || '' : '',
+           reviewingFlag: document.getElementById('app').getAttribute('data-ai-reviewing'),
+           editorUnchanged: editor.value === before,
+           dirty: document.getElementById('app').dataset.dirty,
+           hasMockPartial: editor.value.includes('回答到一半'),
+         };`
+      )
+      assert(
+        '提前 EOF（Agent 写回场景）：不进入审阅态、不写回文档，toast 与错误卡提示「连接提前结束」',
+        eofAgentFlow &&
+          eofAgentFlow.cardDisabled === false &&
+          eofAgentFlow.status === 'error' &&
+          eofAgentFlow.errorCode === 'NETWORK' &&
+          eofAgentFlow.errorText.includes('连接提前结束') &&
+          eofAgentFlow.toasts.some((text) => text.includes('连接提前结束，回答可能不完整，请重试')) &&
+          eofAgentFlow.layerGone === true &&
+          eofAgentFlow.reviewStatus === '' &&
+          eofAgentFlow.reviewingFlag === null &&
+          eofAgentFlow.editorUnchanged === true &&
+          eofAgentFlow.hasMockPartial === false &&
+          eofAgentFlow.dirty === 'false',
+        eofAgentFlow
+      )
+
+      // 9.6g 长文 oversize：临时造一个 >5000 行文档，写回指令（document+document）触发 oversize 显式确认
+      // 回归点：旧实现 diffLines 返回 null 时静默整篇替换；现在必须先点「直接替换」。
+      // 拆成 open / trigger / replace 三步，便于定位卡点并避免单步超过 30s 超时。
+      const oversizeFile = path.join(rootDir, 'e2e-超长文档.md')
+      await fsp.writeFile(oversizeFile, 'x\n'.repeat(5001), 'utf8')
+      const oversizeOpen = await run(
+        'ai-oversize-open',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         document.getElementById('ai-new-chat').click();
+         await sleep(300);
+         const openStarted = Date.now();
+         await window.__qm.openPath(${JSON.stringify(oversizeFile)});
+         await sleep(900);
+         await window.__qm.setAiCustomCommands([
+           { id: 'e2e-oversize', label: '超长文档测试', prompt: '触发超长文档审阅：修正错别字。', scope: 'document', apply: 'document' },
+         ]);
+         await sleep(500);
+         const editor = document.getElementById('editor');
+         const card = document.querySelector('#ai-command-list [data-ai-command="e2e-oversize"]');
+         const state = window.__qm.getState();
+         const assistants = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+         const lastAssistant = assistants[assistants.length - 1] || null;
+         return {
+           openMs: Date.now() - openStarted,
+           filePath: state.filePath,
+           fileName: state.fileName,
+           lines: editor.value.split('\\n').length,
+           dirty: state.dirty,
+           cardFound: Boolean(card),
+           cardDisabled: card ? card.disabled : null,
+           cardTitle: card ? card.title || '' : '',
+           panelMode: document.getElementById('ai-panel') ? document.getElementById('ai-panel').dataset.mode : '',
+           toasts: [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || ''),
+           lastAssistantStatus: lastAssistant ? lastAssistant.dataset.status : '',
+           sendDisabled: document.getElementById('ai-send') ? document.getElementById('ai-send').disabled : null,
+         };`
+      )
+      const oversizeTrigger = await run(
+        'ai-oversize-trigger',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         const editor = document.getElementById('editor');
+         const before = editor.value;
+         const card = document.querySelector('#ai-command-list [data-ai-command="e2e-oversize"]');
+         const cardDisabled = card ? card.disabled : null;
+         if (card && !card.disabled) card.click();
+         const seen = [];
+         let layerState = '';
+         let layerVisibleAt = '';
+         const startedAt = Date.now();
+         while (Date.now() - startedAt < 12000) {
+           await sleep(150);
+           const current = document.getElementById('ai-review-layer');
+           const status = current ? (current.hidden ? 'hidden' : current.dataset.reviewStatus || 'visible-no-status') : 'absent';
+           if (!seen.includes(status)) seen.push(status);
+           if (current && !current.hidden && ['ready', 'empty', 'oversize'].includes(current.dataset.reviewStatus || '')) {
+             layerState = current.dataset.reviewStatus || '';
+             layerVisibleAt = String(Date.now() - startedAt);
+             break;
+           }
+           // 命令被前置条件拦截时（toast 提示），不再空等
+           const toastsNow = [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || '');
+           if (toastsNow.some((text) => /请先处理当前修改|AI 功能未就绪|配置 API Key|请先打开或新建/.test(text))) break;
+         }
+         const layer = document.getElementById('ai-review-layer');
+         const scope = layer ? layer.querySelector('.ai-review-scope') : null;
+         const replaceBtn = layer ? layer.querySelector('[data-review-action="replace"]') : null;
+         const assistants = [...document.querySelectorAll('#ai-messages article.ai-msg[data-role="assistant"]')];
+         const lastAssistant = assistants[assistants.length - 1] || null;
+         const stateBefore = {
+           status: layer ? layer.dataset.reviewStatus || '' : '',
+           mode: layer ? layer.dataset.reviewMode || '' : '',
+           hidden: layer ? layer.hidden : null,
+           layerTextLength: layer ? (layer.textContent || '').length : 0,
+           scopeLabel: scope ? scope.textContent : '',
+           scopeMode: scope ? scope.dataset.reviewMode || '' : '',
+           title: layer ? ((layer.querySelector('.ai-review-title') || {}).textContent || '') : '',
+           warning: layer ? ((layer.querySelector('.ai-review-warning') || {}).textContent || '') : '',
+           warningFlag: Boolean(layer && layer.querySelector('[data-review-warning]')),
+           actions: layer ? [...layer.querySelectorAll('[data-review-action]')].map((node) => node.dataset.reviewAction) : [],
+           replaceLabel: replaceBtn ? replaceBtn.textContent : '',
+           hunks: layer ? layer.querySelectorAll('[data-review-hunk]').length : 0,
+           editorUnchanged: editor.value === before,
+           editorLocked: editor.getAttribute('data-locked') === 'true',
+           dirty: document.getElementById('app').dataset.dirty,
+           lines: before.split('\\n').length,
+           beforeLength: before.length,
+         };
+         return {
+           cardDisabled,
+           layerState,
+           layerVisibleAt,
+           seen,
+           elapsed: Date.now() - startedAt,
+           stateBefore,
+           lastAssistantStatus: lastAssistant ? lastAssistant.dataset.status : '',
+           lastAssistantError: lastAssistant ? ((lastAssistant.querySelector('.ai-error-message') || {}).textContent || '') : '',
+           toasts: [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || ''),
+           reviewingFlag: document.getElementById('app').getAttribute('data-ai-reviewing'),
+           panelMode: document.getElementById('ai-panel') ? document.getElementById('ai-panel').dataset.mode : '',
+         };`
+      )
+      const oversizeRequest = await readMockLastRequest()
+      const oversizeReplace = await run(
+        'ai-oversize-replace',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         const editor = document.getElementById('editor');
+         const before = editor.value;
+         const layer = document.getElementById('ai-review-layer');
+         const replaceBtn = layer ? layer.querySelector('[data-review-action="replace"]') : null;
+         const foundReplace = Boolean(replaceBtn);
+         if (replaceBtn) replaceBtn.click();
+         await sleep(1100);
+         const toastsAfterReplace = [...document.querySelectorAll('#toasts .toast')].map((node) => node.textContent || '');
+         const replaceToast = toastsAfterReplace.find((text) => text.includes('直接替换')) || '';
+         const afterReplace = {
+           layerGone: !document.getElementById('ai-review-layer') || document.getElementById('ai-review-layer').hidden,
+           editorChanged: editor.value !== before,
+           hasMockNotice: editor.value.includes('mock 超长文档替换结果'),
+           toastText: replaceToast,
+           toastUndo: Boolean(document.querySelector('#toasts .toast-action')),
+           dirty: document.getElementById('app').dataset.dirty,
+         };
+         let afterUndo = { restored: false, clean: false };
+         if (foundReplace) {
+           editor.focus();
+           document.execCommand('undo');
+           await sleep(700);
+           afterUndo = { restored: editor.value === before, clean: document.getElementById('app').dataset.dirty === 'false' };
+         }
+         // 收尾：回到示例文档并清空测试用自定义指令（无论上面是否成功都执行）
+         await window.__qm.openPath(${JSON.stringify(sampleFile)});
+         await sleep(800);
+         await window.__qm.setAiCustomCommands([]);
+         await sleep(300);
+         return {
+           foundReplace,
+           replaceLabel: replaceBtn ? replaceBtn.textContent : '',
+           afterReplace,
+           afterUndo,
+           backToSample: /示例\\.md$/.test(window.__qm.getState().filePath || ''),
+           finalLines: editor.value.split('\\n').length,
+           finalDirty: document.getElementById('app').dataset.dirty,
+         };`
+      )
+      await fsp.rm(oversizeFile, { force: true }).catch(() => {})
+      assert(
+        '长文审阅 oversize：>5000 行进入显式确认态（无 keep、有「直接替换」、警告含无法逐块对比/Ctrl+Z），点击前不写回',
+        oversizeOpen &&
+          oversizeOpen.cardFound === true &&
+          oversizeOpen.cardDisabled === false &&
+          oversizeOpen.filePath === oversizeFile &&
+          oversizeOpen.lines > 5000 &&
+          oversizeOpen.dirty === false &&
+          oversizeTrigger &&
+          oversizeTrigger.cardDisabled === false &&
+          oversizeTrigger.layerState === 'oversize' &&
+          oversizeTrigger.stateBefore.status === 'oversize' &&
+          oversizeTrigger.stateBefore.mode === 'document' &&
+          oversizeTrigger.stateBefore.scopeLabel === '全文' &&
+          oversizeTrigger.stateBefore.scopeMode === 'document' &&
+          oversizeTrigger.stateBefore.title === '文档过长，无法逐块对比' &&
+          oversizeTrigger.stateBefore.warningFlag === true &&
+          /无法逐块对比/.test(oversizeTrigger.stateBefore.warning || '') &&
+          /Ctrl\+Z/.test(oversizeTrigger.stateBefore.warning || '') &&
+          oversizeTrigger.stateBefore.actions.includes('replace') &&
+          oversizeTrigger.stateBefore.actions.includes('discard') &&
+          oversizeTrigger.stateBefore.actions.includes('redo') &&
+          !oversizeTrigger.stateBefore.actions.includes('keep') &&
+          oversizeTrigger.stateBefore.replaceLabel.includes('直接替换') &&
+          oversizeTrigger.stateBefore.hunks === 0 &&
+          oversizeTrigger.stateBefore.editorUnchanged === true &&
+          oversizeTrigger.stateBefore.editorLocked === true &&
+          oversizeTrigger.stateBefore.dirty === 'false' &&
+          oversizeTrigger.stateBefore.lines > 5000 &&
+          oversizeRequest &&
+          oversizeRequest.isCommand === true &&
+          oversizeRequest.contextName === 'e2e-超长文档.md' &&
+          oversizeRequest.docLength > 10000,
+        {
+          open: oversizeOpen,
+          trigger: oversizeTrigger && {
+            cardDisabled: oversizeTrigger.cardDisabled,
+            layerState: oversizeTrigger.layerState,
+            seen: oversizeTrigger.seen,
+            elapsed: oversizeTrigger.elapsed,
+            stateBefore: oversizeTrigger.stateBefore,
+            lastAssistantStatus: oversizeTrigger.lastAssistantStatus,
+            lastAssistantError: oversizeTrigger.lastAssistantError,
+            toasts: oversizeTrigger.toasts,
+            reviewingFlag: oversizeTrigger.reviewingFlag,
+          },
+          request: oversizeRequest && {
+            isCommand: oversizeRequest.isCommand,
+            contextName: oversizeRequest.contextName,
+            docLength: oversizeRequest.docLength,
+            userText: String(oversizeRequest.userText || '').slice(0, 60),
+          },
+        }
+      )
+      assert(
+        '长文审阅 oversize：点击「直接替换」才写回整篇，toast 含直接替换与 Ctrl+Z；Ctrl+Z 一次恢复原文档',
+        oversizeReplace &&
+          oversizeReplace.foundReplace === true &&
+          oversizeReplace.replaceLabel.includes('直接替换') &&
+          oversizeReplace.afterReplace.layerGone === true &&
+          oversizeReplace.afterReplace.editorChanged === true &&
+          oversizeReplace.afterReplace.hasMockNotice === true &&
+          oversizeReplace.afterReplace.toastUndo === true &&
+          /直接替换/.test(oversizeReplace.afterReplace.toastText || '') &&
+          /Ctrl\+Z/.test(oversizeReplace.afterReplace.toastText || '') &&
+          oversizeReplace.afterUndo.restored === true &&
+          oversizeReplace.afterUndo.clean === true &&
+          oversizeReplace.backToSample === true &&
+          oversizeReplace.finalDirty === 'false',
+        oversizeReplace
+      )
+
       // 窄窗口：面板应从 dock 切换为 overlay，且无横向溢出
       const originalAiBounds = win.getContentBounds()
       win.setContentSize(900, 600)
@@ -2810,6 +3833,162 @@ async function runE2E({ win, cli, paths }) {
       step('AI 面板验收', { skipped: true, reason: '未提供 --ai-base-url（需通过 npm run smoke 启动）' })
     }
 
+    // 9.7 应用菜单「编辑」命令保焦点：真实鼠标 mousedown 默认会把焦点移到菜单按钮上，
+    //     菜单必须 preventDefault 才能让撤销 / 复制 / 全选等原生命令继续作用于编辑器。
+    //     这里用「mousedown（若未 preventDefault 则模拟浏览器抢焦点）+ click」还原真实点击。
+    const editMenuFlow = await run(
+      'app-menu-edit-focus',
+      `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+       const editor = document.getElementById('editor');
+       if (!editor) return { found: false };
+       const before = editor.value;
+       const menu = document.getElementById('app-menu');
+       const labelOf = (row) => (row.querySelector('.ctx-label') || {}).textContent || '';
+       const clickEditRow = async (label) => {
+         const trigger = document.querySelector('[data-app-menu="edit"]');
+         const triggerDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
+         trigger.dispatchEvent(triggerDown);
+         const triggerPrevented = triggerDown.defaultPrevented;
+         // 模拟真实 mousedown 的默认行为：未被 preventDefault 时焦点会落到按钮上
+         if (!triggerPrevented) trigger.focus();
+         trigger.click();
+         await sleep(300);
+         const opened = !!menu && !menu.hasAttribute('hidden');
+         const rows = menu ? [...menu.querySelectorAll('li.ctx-row')] : [];
+         const row = rows.find((node) => labelOf(node) === label);
+         if (!row) {
+           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+           await sleep(120);
+           return { found: false, opened, triggerPrevented };
+         }
+         const button = row.querySelector('button') || row;
+         const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
+         button.dispatchEvent(down);
+         const prevented = down.defaultPrevented;
+         const editorActiveBeforeClick = (document.activeElement || {}).id === 'editor';
+         if (!prevented) button.focus();
+         button.click();
+         await sleep(500);
+         return {
+           found: true,
+           opened,
+           triggerPrevented,
+           prevented,
+           editorActiveBeforeClick,
+           editorActive: (document.activeElement || {}).id === 'editor',
+           menuClosed: menu.hasAttribute('hidden'),
+         };
+       };
+
+       // 1) 编辑 → 撤销：先做一次可撤销输入（execCommand 进原生撤销栈），再走菜单撤销
+       editor.focus();
+       editor.setSelectionRange(editor.value.length, editor.value.length);
+       const undoMarker = '\\n\\nMENU_UNDO_MARK\\n';
+       document.execCommand('insertText', false, undoMarker);
+       await sleep(280);
+       const dirtyAfterInsert = document.getElementById('app').dataset.dirty;
+       const inserted = editor.value === before + undoMarker;
+       editor.focus();
+       editor.setSelectionRange(editor.value.length, editor.value.length);
+       const undoClick = await clickEditRow('撤销');
+       const undo = {
+         ...undoClick,
+         dirtyAfterInsert,
+         inserted,
+         restored: editor.value === before,
+         dirtyAfterUndo: document.getElementById('app').dataset.dirty,
+       };
+
+       // 2) 编辑 → 复制：选中一段已知文字，点击菜单「复制」，由主进程读取系统剪贴板核对
+       const copyNeedle = 'Markdown';
+       const copyStart = before.indexOf(copyNeedle);
+       editor.focus();
+       editor.setSelectionRange(copyStart, copyStart + copyNeedle.length);
+       editor.dispatchEvent(new Event('select', { bubbles: true }));
+       await sleep(150);
+       const copyClick = await clickEditRow('复制');
+       const copy = { ...copyClick, copyStart, copyNeedle };
+
+       // 3) 编辑 → 全选：先选一小段，点「全选」后选区应扩展为整篇，且焦点仍在编辑器
+       editor.focus();
+       editor.setSelectionRange(0, Math.min(5, before.length));
+       await sleep(150);
+       const selectAllClick = await clickEditRow('全选');
+       const selectAll = {
+         ...selectAllClick,
+         selectionStart: editor.selectionStart,
+         selectionEnd: editor.selectionEnd,
+         docLength: editor.value.length,
+         allSelected: editor.selectionStart === 0 && editor.selectionEnd === editor.value.length,
+       };
+
+       // 收尾：清掉选区，确认文档回到干净状态
+       editor.focus();
+       editor.setSelectionRange(0, 0);
+       await sleep(150);
+       return {
+         found: true,
+         beforeLength: before.length,
+         undo,
+         copy,
+         selectAll,
+         valueRestored: editor.value === before,
+         dirty: document.getElementById('app').dataset.dirty,
+       };`
+    )
+    let editMenuClipboard = ''
+    try {
+      editMenuClipboard = clipboard.readText() || ''
+    } catch (err) {
+      fail('clipboard-read', err)
+    }
+    assert(
+      '应用菜单「编辑 → 撤销」：mousedown 保焦点，编辑器仍是 activeElement，原生撤销生效',
+      editMenuFlow &&
+        editMenuFlow.found === true &&
+        editMenuFlow.undo.found === true &&
+        editMenuFlow.undo.triggerPrevented === true &&
+        editMenuFlow.undo.prevented === true &&
+        editMenuFlow.undo.editorActiveBeforeClick === true &&
+        editMenuFlow.undo.editorActive === true &&
+        editMenuFlow.undo.menuClosed === true &&
+        editMenuFlow.undo.inserted === true &&
+        editMenuFlow.undo.restored === true &&
+        editMenuFlow.undo.dirtyAfterUndo === 'false',
+      editMenuFlow && { undo: editMenuFlow.undo }
+    )
+    assert(
+      '应用菜单「编辑 → 复制」：菜单项不抢焦点，选中文字进入系统剪贴板',
+      editMenuFlow &&
+        editMenuFlow.found === true &&
+        editMenuFlow.copy.found === true &&
+        editMenuFlow.copy.triggerPrevented === true &&
+        editMenuFlow.copy.prevented === true &&
+        editMenuFlow.copy.editorActiveBeforeClick === true &&
+        editMenuFlow.copy.editorActive === true &&
+        editMenuFlow.copy.menuClosed === true &&
+        editMenuClipboard === editMenuFlow.copy.copyNeedle,
+      {
+        copy: editMenuFlow && editMenuFlow.copy,
+        clipboard: editMenuClipboard.slice(0, 60),
+        expected: editMenuFlow && editMenuFlow.copy && editMenuFlow.copy.copyNeedle,
+      }
+    )
+    assert(
+      '应用菜单「编辑 → 全选」：菜单项不抢焦点，原生全选作用于整篇文档，测试后文档保持干净',
+      editMenuFlow &&
+        editMenuFlow.found === true &&
+        editMenuFlow.selectAll.found === true &&
+        editMenuFlow.selectAll.prevented === true &&
+        editMenuFlow.selectAll.editorActiveBeforeClick === true &&
+        editMenuFlow.selectAll.editorActive === true &&
+        editMenuFlow.selectAll.menuClosed === true &&
+        editMenuFlow.selectAll.allSelected === true &&
+        editMenuFlow.valueRestored === true &&
+        editMenuFlow.dirty === 'false',
+      editMenuFlow && { selectAll: editMenuFlow.selectAll, valueRestored: editMenuFlow.valueRestored, dirty: editMenuFlow.dirty }
+    )
+
     // 10. 未捕获错误
     const jsErrors = await run('collect-errors', 'return window.__e2eErrors || []')
     assert('运行期无未捕获 JS 错误', Array.isArray(jsErrors) && jsErrors.length === 0, jsErrors)
@@ -2920,7 +4099,14 @@ async function runE2E({ win, cli, paths }) {
          const viewClicked = click('#settings-view-mode [data-view-mode="preview"]');
          await new Promise((resolve) => setTimeout(resolve, 200));
          const viewState = window.__qm.getState().viewMode;
+         const liveClicked = click('#settings-view-mode [data-view-mode="live"]');
+         await new Promise((resolve) => setTimeout(resolve, 240));
+         const liveState = window.__qm.getState().viewMode;
+         const liveDisplay = getComputedStyle(document.getElementById('live-editor')).display;
+         const liveSwitchDisplay = getComputedStyle(document.getElementById('view-switch')).display;
          click('#settings-view-mode [data-view-mode="split"]');
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         const splitState = window.__qm.getState().viewMode;
          const sidebarSwitch = document.getElementById('settings-sidebar-visible');
          const sidebarBefore = sidebarSwitch.getAttribute('aria-checked');
          sidebarSwitch.click();
@@ -2942,7 +4128,7 @@ async function runE2E({ win, cli, paths }) {
          const minus = document.querySelector('#settings [data-stepper="fontSize"][data-stepper-delta="-1"]');
          if (minus) minus.click();
          await new Promise((resolve) => setTimeout(resolve, 150));
-         return { darkTheme, lightTheme, viewClicked, viewState, sidebarBefore, sidebarAfter, editorActive, fontBefore, fontAfter, cssSize }`
+         return { darkTheme, lightTheme, viewClicked, viewState, liveClicked, liveState, liveDisplay, liveSwitchDisplay, splitState, sidebarBefore, sidebarAfter, editorActive, fontBefore, fontAfter, cssSize }`
       )
       assert(
         '设置页通用控件：主题 / 默认视图 / 侧栏 / 字号即时生效',
@@ -2951,6 +4137,11 @@ async function runE2E({ win, cli, paths }) {
           generalFlow.lightTheme === 'light' &&
           generalFlow.viewClicked === true &&
           generalFlow.viewState === 'preview' &&
+          generalFlow.liveClicked === true &&
+          generalFlow.liveState === 'live' &&
+          generalFlow.liveDisplay !== 'none' &&
+          generalFlow.liveSwitchDisplay === 'none' &&
+          generalFlow.splitState === 'split' &&
           generalFlow.sidebarBefore === 'true' &&
           generalFlow.sidebarAfter === 'false' &&
           generalFlow.editorActive === true &&
@@ -3212,6 +4403,148 @@ async function runE2E({ win, cli, paths }) {
         tabBehavior
       )
 
+      // 撤销栈回归：多行选区 Tab / 多行 Shift+Tab / 单行 Shift+Tab / 空列表项 Enter 都走可撤销写入，
+      // Ctrl+Z 一次恢复原文（旧实现整段改 textarea.value，会清空原生撤销栈）
+      const tabUndoFlow = await run(
+        'editor-tab-undo-stack',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         const editor = document.getElementById('editor');
+         const before = editor.value;
+         const undoOnce = async () => {
+           editor.focus();
+           document.execCommand('undo');
+           await sleep(240);
+         };
+         const fireTab = async (init) => {
+           editor.focus();
+           editor.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }, init)));
+           await sleep(240);
+         };
+
+         // 1) 多行选区 Tab（tabSize=4）：选两行无序列表项 → 各缩进 4 空格
+         const lineA = before.indexOf('- 无序列表项一');
+         const lineB = before.indexOf('- 无序列表项二');
+         const multiEnd = before.indexOf('\\n', lineB);
+         editor.focus();
+         editor.setSelectionRange(lineA, multiEnd);
+         await sleep(80);
+         await fireTab({});
+         const multiAfter = editor.value;
+         const multiExpected = before.slice(0, lineA) + '    - 无序列表项一\\n    - 无序列表项二' + before.slice(multiEnd);
+         const multiIndented = multiAfter === multiExpected && multiAfter.length === before.length + 8;
+         await undoOnce();
+         const multiUndoRestored = editor.value === before;
+
+         // 2) 多行选区 Shift+Tab：选两行带 2 空格缩进的嵌套列表项 → 各去掉 2 空格
+         const nestedA = before.indexOf('  - 嵌套列表项 A');
+         const nestedEnd = before.indexOf('\\n- 无序列表项三');
+         editor.focus();
+         editor.setSelectionRange(nestedA, nestedEnd);
+         await sleep(80);
+         await fireTab({ shiftKey: true });
+         const multiOutAfter = editor.value;
+         const multiOutExpected = before.slice(0, nestedA) + '- 嵌套列表项 A\\n- 嵌套列表项 B' + before.slice(nestedEnd);
+         const multiOutdented = multiOutAfter === multiOutExpected && multiOutAfter.length === before.length - 4;
+         await undoOnce();
+         const multiOutUndoRestored = editor.value === before;
+
+         // 3) 单行 Shift+Tab：光标在带 2 空格缩进的嵌套列表行内 → 去掉 2 空格
+         const singleLineStart = before.indexOf('  - 嵌套列表项 A');
+         editor.focus();
+         editor.setSelectionRange(singleLineStart + 4, singleLineStart + 4);
+         await sleep(80);
+         await fireTab({ shiftKey: true });
+         const singleOutAfter = editor.value;
+         // 去掉行首 2 个空格：直接删掉这 2 个字符（'  - 嵌套…' → '- 嵌套…'）
+         const singleOutExpected = before.slice(0, singleLineStart) + before.slice(singleLineStart + 2);
+         const singleOutdented = singleOutAfter === singleOutExpected && singleOutAfter.length === before.length - 2;
+         await undoOnce();
+         const singleOutUndoRestored = editor.value === before;
+
+         // 4) 空列表项 Enter：先在文末造一个空列表项（基线），回车退出列表，再撤销回基线、最后撤销回原文
+         editor.focus();
+         editor.setSelectionRange(editor.value.length, editor.value.length);
+         document.execCommand('insertText', false, '\\n\\n- ');
+         await sleep(240);
+         const baseline = editor.value;
+         editor.focus();
+         editor.setSelectionRange(baseline.length, baseline.length);
+         await sleep(80);
+         editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+         await sleep(280);
+         const listExitAfter = editor.value;
+         const exitedList = listExitAfter === baseline.slice(0, -2) && listExitAfter.endsWith('\\n\\n');
+         await undoOnce();
+         const listUndoToBaseline = editor.value === baseline;
+         await undoOnce();
+         const listUndoToBefore = editor.value === before;
+
+         editor.focus();
+         editor.setSelectionRange(0, 0);
+         await sleep(120);
+         const restored = editor.value === before;
+         const dirtyBeforeFallback = document.getElementById('app').dataset.dirty;
+         if (!restored) {
+           // 兜底：若撤销链异常，直接恢复原文，避免污染后续断言（上面的断言仍会失败）
+           editor.value = before;
+           editor.dispatchEvent(new Event('input', { bubbles: true }));
+           await sleep(160);
+         }
+         return {
+           multiIndented,
+           multiUndoRestored,
+           multiOutdented,
+           multiOutUndoRestored,
+           singleOutdented,
+           singleOutUndoRestored,
+           exitedList,
+           listUndoToBaseline,
+           listUndoToBefore,
+           restored,
+           dirtyBeforeFallback,
+           dirty: document.getElementById('app').dataset.dirty,
+           samples: {
+             multiAfter: multiAfter.slice(lineA, lineA + 40),
+             multiOutAfter: multiOutAfter.slice(nestedA, nestedA + 40),
+             listExitTail: listExitAfter.slice(-16),
+           },
+         };`
+      )
+      assert(
+        '多行选区 Tab 缩进可撤销：Ctrl+Z 一次恢复原文',
+        tabUndoFlow && tabUndoFlow.multiIndented === true && tabUndoFlow.multiUndoRestored === true,
+        tabUndoFlow && { multiIndented: tabUndoFlow.multiIndented, multiUndoRestored: tabUndoFlow.multiUndoRestored, samples: tabUndoFlow.samples }
+      )
+      assert(
+        '多行选区 Shift+Tab 反缩进可撤销：Ctrl+Z 一次恢复原文',
+        tabUndoFlow && tabUndoFlow.multiOutdented === true && tabUndoFlow.multiOutUndoRestored === true,
+        tabUndoFlow && { multiOutdented: tabUndoFlow.multiOutdented, multiOutUndoRestored: tabUndoFlow.multiOutUndoRestored, samples: tabUndoFlow.samples }
+      )
+      assert(
+        '单行 Shift+Tab 反缩进可撤销：Ctrl+Z 一次恢复原文',
+        tabUndoFlow && tabUndoFlow.singleOutdented === true && tabUndoFlow.singleOutUndoRestored === true,
+        tabUndoFlow && { singleOutdented: tabUndoFlow.singleOutdented, singleOutUndoRestored: tabUndoFlow.singleOutUndoRestored }
+      )
+      assert(
+        '空列表项 Enter 退出列表可撤销：Ctrl+Z 回到空列表项、再撤销回到原文，文档保持干净',
+        tabUndoFlow &&
+          tabUndoFlow.exitedList === true &&
+          tabUndoFlow.listUndoToBaseline === true &&
+          tabUndoFlow.listUndoToBefore === true &&
+          tabUndoFlow.restored === true &&
+          tabUndoFlow.dirtyBeforeFallback === 'false' &&
+          tabUndoFlow.dirty === 'false',
+        tabUndoFlow && {
+          exitedList: tabUndoFlow.exitedList,
+          listUndoToBaseline: tabUndoFlow.listUndoToBaseline,
+          listUndoToBefore: tabUndoFlow.listUndoToBefore,
+          restored: tabUndoFlow.restored,
+          dirtyBeforeFallback: tabUndoFlow.dirtyBeforeFallback,
+          dirty: tabUndoFlow.dirty,
+          samples: tabUndoFlow.samples,
+        }
+      )
+
       // 清空最近打开记录
       const recentClear = await run(
         'settings-recent-clear',
@@ -3253,6 +4586,37 @@ async function runE2E({ win, cli, paths }) {
          await new Promise((resolve) => setTimeout(resolve, 550));
          const saved = await window.api.saveSettings({});
          const comboText = (document.querySelector('[data-shortcut-id="view:theme-toggle"] kbd') || {}).textContent || '';
+         // 设置页快捷键隔离：录制后的自定义组合（Ctrl+Shift+Y，不在默认集合里）在设置页内不得触发后台动作
+         const themeBeforeInSettings = document.getElementById('app').dataset.theme;
+         const stateBeforeInSettings = window.__qm.getState();
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', code: 'KeyY', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 280));
+         const afterCustomInSettings = {
+           theme: document.getElementById('app').dataset.theme,
+           view: window.__qm.getState().viewMode,
+           settingsOpen: !document.getElementById('settings').hidden,
+         };
+         // 默认后台组合 Ctrl+Shift+E（显示 / 隐藏侧栏）在设置页内同样不生效
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', code: 'KeyE', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 280));
+         const afterDefaultInSettings = {
+           sidebar: window.__qm.getState().sidebarVisible,
+           view: window.__qm.getState().viewMode,
+           settingsOpen: !document.getElementById('settings').hidden,
+         };
+         // Ctrl+F 由设置页自己处理：聚焦设置搜索框，不打开编辑器查找栏
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }));
+         await new Promise((resolve) => setTimeout(resolve, 250));
+         const findInSettings = {
+           focused: (document.activeElement || {}).id === 'settings-search-input',
+           findbarHidden: document.getElementById('findbar').hasAttribute('hidden'),
+           settingsOpen: !document.getElementById('settings').hidden,
+         };
+         const searchInput = document.getElementById('settings-search-input');
+         if (searchInput) {
+           searchInput.value = '';
+           searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+         }
          document.querySelector('[data-shortcut-record="file:new"]').click();
          await new Promise((resolve) => setTimeout(resolve, 150));
          window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true }));
@@ -3273,6 +4637,11 @@ async function runE2E({ win, cli, paths }) {
          return {
            shortcuts: saved.shortcuts,
            comboText,
+           themeBeforeInSettings,
+           stateBeforeInSettings: { theme: stateBeforeInSettings.theme, viewMode: stateBeforeInSettings.viewMode, sidebarVisible: stateBeforeInSettings.sidebarVisible },
+           afterCustomInSettings,
+           afterDefaultInSettings,
+           findInSettings,
            conflictText,
            fileNewKept: !(savedAfterConflict.shortcuts && savedAfterConflict.shortcuts['file:new']),
            themeBefore,
@@ -3299,6 +4668,25 @@ async function runE2E({ win, cli, paths }) {
           (!shortcutFlow.shortcuts || !shortcutFlow.shortcuts['file:new']),
         shortcutFlow && { conflictText: shortcutFlow.conflictText }
       )
+      assert(
+        '设置页快捷键隔离：设置页内自定义组合（Ctrl+Shift+Y）与默认后台组合（Ctrl+Shift+E）都不触发后台动作，Ctrl+F 聚焦设置搜索',
+        shortcutFlow &&
+          shortcutFlow.themeBeforeInSettings === shortcutFlow.afterCustomInSettings.theme &&
+          shortcutFlow.afterCustomInSettings.view === shortcutFlow.stateBeforeInSettings.viewMode &&
+          shortcutFlow.afterCustomInSettings.settingsOpen === true &&
+          shortcutFlow.afterDefaultInSettings.sidebar === shortcutFlow.stateBeforeInSettings.sidebarVisible &&
+          shortcutFlow.afterDefaultInSettings.view === shortcutFlow.stateBeforeInSettings.viewMode &&
+          shortcutFlow.afterDefaultInSettings.settingsOpen === true &&
+          shortcutFlow.findInSettings.focused === true &&
+          shortcutFlow.findInSettings.findbarHidden === true &&
+          shortcutFlow.findInSettings.settingsOpen === true,
+        shortcutFlow && {
+          themeBeforeInSettings: shortcutFlow.themeBeforeInSettings,
+          afterCustomInSettings: shortcutFlow.afterCustomInSettings,
+          afterDefaultInSettings: shortcutFlow.afterDefaultInSettings,
+          findInSettings: shortcutFlow.findInSettings,
+        }
+      )
 
       const shortcutReset = await run(
         'settings-shortcuts-reset',
@@ -3320,6 +4708,87 @@ async function runE2E({ win, cli, paths }) {
         '快捷键「全部恢复默认」生效',
         shortcutReset && shortcutReset.shortcuts && Object.keys(shortcutReset.shortcuts).length === 0,
         shortcutReset
+      )
+
+      // 13d-2 设置页快捷键隔离（改绑 app:settings）：把「打开设置」改绑到 Ctrl+Shift+G 后，
+      // 设置页内按该组合应放行（关闭设置页），设置页外可重新打开；其它组合仍被拦截；最后恢复默认 Ctrl+,
+      const settingsRebindFlow = await run(
+        'settings-shortcut-settings-rebind',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         const click = (selector) => { const node = document.querySelector(selector); if (node) node.click(); return !!node; };
+         const settingsRootEl = document.getElementById('settings');
+         if (settingsRootEl.hidden) click('#settings-toggle');
+         await sleep(400);
+         click('#settings .settings-nav-item[data-settings-nav="shortcuts"]');
+         await sleep(300);
+         // 录制 app:settings → Ctrl+Shift+G
+         click('[data-shortcut-record="app:settings"]');
+         await sleep(150);
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await sleep(600);
+         const saved = await window.api.saveSettings({});
+         const comboText = (document.querySelector('[data-shortcut-id="app:settings"] kbd') || {}).textContent || '';
+         // 设置页内按改绑组合：app:settings 是唯一放行项 → 应关闭设置页
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await sleep(450);
+         const closedByRebound = settingsRootEl.hidden;
+         // 设置页外再按：应重新打开设置页
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await sleep(450);
+         const reopenedByRebound = !settingsRootEl.hidden;
+         // 设置页打开时按其它默认后台组合（Ctrl+1 编辑视图）不得生效
+         const viewBefore = window.__qm.getState().viewMode;
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', code: 'Digit1', ctrlKey: true, bubbles: true, cancelable: true }));
+         await sleep(280);
+         const viewAfter = window.__qm.getState().viewMode;
+         // 恢复默认快捷键
+         click('#settings .settings-nav-item[data-settings-nav="shortcuts"]');
+         await sleep(250);
+         click('#settings-shortcuts-reset-all');
+         await sleep(350);
+         const savedAfterReset = await window.api.saveSettings({});
+         // 恢复默认后：旧改绑组合（Ctrl+Shift+G）不再触发；默认 Ctrl+, 仍能开 / 关
+         if (!settingsRootEl.hidden) click('#settings-close');
+         await sleep(300);
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+         await sleep(300);
+         const stillClosedAfterOldRebound = settingsRootEl.hidden;
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
+         await sleep(400);
+         const reopenedByDefault = !settingsRootEl.hidden;
+         window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
+         await sleep(400);
+         const closedByDefault = settingsRootEl.hidden;
+         return {
+           savedShortcuts: saved.shortcuts,
+           comboText,
+           closedByRebound,
+           reopenedByRebound,
+           viewBefore,
+           viewAfter,
+           resetShortcuts: savedAfterReset.shortcuts,
+           stillClosedAfterOldRebound,
+           reopenedByDefault,
+           closedByDefault,
+           finalHidden: settingsRootEl.hidden,
+         };`
+      )
+      assert(
+        '设置页快捷键隔离：改绑 app:settings=Ctrl+Shift+G 后设置页内按该组合放行（关闭）、页外可重开；其它组合仍被拦截；恢复默认后 Ctrl+, 仍可用',
+        settingsRebindFlow &&
+          settingsRebindFlow.savedShortcuts &&
+          settingsRebindFlow.savedShortcuts['app:settings'] === 'Ctrl+Shift+G' &&
+          settingsRebindFlow.comboText.includes('Ctrl+Shift+G') &&
+          settingsRebindFlow.closedByRebound === true &&
+          settingsRebindFlow.reopenedByRebound === true &&
+          settingsRebindFlow.viewBefore === settingsRebindFlow.viewAfter &&
+          settingsRebindFlow.resetShortcuts &&
+          Object.keys(settingsRebindFlow.resetShortcuts).length === 0 &&
+          settingsRebindFlow.stillClosedAfterOldRebound === true &&
+          settingsRebindFlow.reopenedByDefault === true &&
+          settingsRebindFlow.closedByDefault === true &&
+          settingsRebindFlow.finalHidden === true,
+        settingsRebindFlow
       )
     }
 
@@ -3400,6 +4869,131 @@ async function runE2E({ win, cli, paths }) {
          await new Promise((resolve) => setTimeout(resolve, 250));
          await window.__qm.setTheme('light');
          return true`
+      )
+
+      // 13e-2 设置备份导入的自定义指令语义：裸 settings（未含 aiCustomCommands）保留现有指令；
+      //       显式 [] 清空；含数组则导入并覆盖。三种成功状态文案都含「已导入设置」。
+      const bareBackupFlow = await run(
+        'settings-backup-commands-semantics',
+        `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+         const click = (selector) => { const node = document.querySelector(selector); if (node) node.click(); return !!node; };
+         const stubClipboard = (text) => {
+           Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => text } });
+         };
+         const importFromClipboard = async (text) => {
+           stubClipboard(text);
+           const statusEl = document.getElementById('settings-backup-status');
+           const beforeText = statusEl ? statusEl.textContent : '';
+           document.getElementById('settings-import-paste').click();
+           // 轮询等待状态文案变化为「已导入…」（导入完成）
+           for (let i = 0; i < 40; i += 1) {
+             await sleep(150);
+             const now = statusEl ? statusEl.textContent : '';
+             if (now && now !== beforeText && now.startsWith('已导入')) return now;
+           }
+           return statusEl ? statusEl.textContent : '';
+         };
+         // 先准备一条自定义指令，验证裸备份不会把它清掉
+         await window.__qm.setAiCustomCommands([
+           { id: 'e2e-backup-keep', label: '备份保留指令', prompt: '把下面的内容改写成摘要。', scope: 'selection', apply: 'replace' },
+         ]);
+         await sleep(400);
+         const root = document.getElementById('settings');
+         if (root.hidden) click('#settings-toggle');
+         await sleep(400);
+         click('#settings .settings-nav-item[data-settings-nav="about"]');
+         await sleep(300);
+         // 1) 裸 settings 对象（无 aiCustomCommands 字段）→ 保留现有指令、外观仍被应用
+         const bareStatus = await importFromClipboard(JSON.stringify({ theme: 'dark', fontSize: 16, editorFont: 'system' }));
+         await sleep(300);
+         const afterBare = await window.api.saveSettings({});
+         const cardsAfterBare = [...document.querySelectorAll('#ai-command-list [data-ai-command]')].map((card) => card.dataset.aiCommand);
+         // 2) 显式 aiCustomCommands: [] → 清空现有指令
+         const clearStatus = await importFromClipboard(JSON.stringify({ version: 1, settings: { theme: 'dark' }, aiCustomCommands: [] }));
+         await sleep(300);
+         const afterClear = await window.api.saveSettings({});
+         // 3) 含数组 → 导入新指令并覆盖
+         const importStatus = await importFromClipboard(JSON.stringify({
+           version: 1,
+           settings: { theme: 'light' },
+           aiCustomCommands: [
+             { id: 'e2e-backup-new', label: '备份导入指令', prompt: '把下面的内容改写成要点。', scope: 'selection', apply: 'replace' },
+           ],
+         }));
+         await sleep(300);
+         const afterImport = await window.api.saveSettings({});
+         // 收尾：清空测试指令、恢复默认外观与快捷键，关闭设置页
+         await window.__qm.setAiCustomCommands([]);
+         await sleep(250);
+         click('#settings .settings-nav-item[data-settings-nav="general"]');
+         await sleep(250);
+         click('#settings [data-settings-reset="general"]');
+         click('#settings .settings-nav-item[data-settings-nav="editor"]');
+         await sleep(250);
+         click('#settings [data-settings-reset="editor"]');
+         await sleep(300);
+         click('#settings-close');
+         await sleep(300);
+         await window.__qm.setTheme('light');
+         return {
+           bareStatus,
+           clearStatus,
+           importStatus,
+           keptCommands: afterBare.aiCustomCommands.map((command) => command.id),
+           bareTheme: afterBare.theme,
+           bareFontSize: afterBare.fontSize,
+           bareEditorFont: afterBare.editorFont,
+           cardsAfterBare,
+           clearedCommands: afterClear.aiCustomCommands.map((command) => command.id),
+           importedCommands: afterImport.aiCustomCommands.map((command) => command.id),
+           importedTheme: afterImport.theme,
+           finalCommands: (await window.api.saveSettings({})).aiCustomCommands.map((command) => command.id),
+           settingsClosed: document.getElementById('settings').hidden,
+         };`
+      )
+      assert(
+        '设置备份：裸 settings 导入保留现有自定义指令（状态含「已保留现有指令」「已导入」，外观仍被应用）',
+        bareBackupFlow &&
+          bareBackupFlow.bareStatus.includes('已导入') &&
+          bareBackupFlow.bareStatus.includes('已保留现有指令') &&
+          JSON.stringify(bareBackupFlow.keptCommands) === JSON.stringify(['e2e-backup-keep']) &&
+          bareBackupFlow.bareTheme === 'dark' &&
+          bareBackupFlow.bareFontSize === 16 &&
+          bareBackupFlow.bareEditorFont === 'system' &&
+          bareBackupFlow.cardsAfterBare.includes('e2e-backup-keep'),
+        bareBackupFlow && {
+          bareStatus: bareBackupFlow.bareStatus,
+          keptCommands: bareBackupFlow.keptCommands,
+          cardsAfterBare: bareBackupFlow.cardsAfterBare && bareBackupFlow.cardsAfterBare.slice(0, 3),
+          bareTheme: bareBackupFlow.bareTheme,
+          bareFontSize: bareBackupFlow.bareFontSize,
+          bareEditorFont: bareBackupFlow.bareEditorFont,
+        }
+      )
+      assert(
+        '设置备份：显式 aiCustomCommands: [] 清空自定义指令（状态含「已清空自定义指令」「已导入」）',
+        bareBackupFlow &&
+          bareBackupFlow.clearStatus.includes('已导入') &&
+          bareBackupFlow.clearStatus.includes('已清空自定义指令') &&
+          bareBackupFlow.clearedCommands.length === 0,
+        bareBackupFlow && { clearStatus: bareBackupFlow.clearStatus, clearedCommands: bareBackupFlow.clearedCommands }
+      )
+      assert(
+        '设置备份：含 aiCustomCommands 数组的备份导入并覆盖指令（状态含「并导入 1 条自定义指令」「已导入」）',
+        bareBackupFlow &&
+          bareBackupFlow.importStatus.includes('已导入') &&
+          bareBackupFlow.importStatus.includes('并导入 1 条自定义指令') &&
+          JSON.stringify(bareBackupFlow.importedCommands) === JSON.stringify(['e2e-backup-new']) &&
+          bareBackupFlow.importedTheme === 'light' &&
+          bareBackupFlow.finalCommands.length === 0 &&
+          bareBackupFlow.settingsClosed === true,
+        bareBackupFlow && {
+          importStatus: bareBackupFlow.importStatus,
+          importedCommands: bareBackupFlow.importedCommands,
+          importedTheme: bareBackupFlow.importedTheme,
+          finalCommands: bareBackupFlow.finalCommands,
+          settingsClosed: bareBackupFlow.settingsClosed,
+        }
       )
     }
 
@@ -3497,6 +5091,74 @@ async function runE2E({ win, cli, paths }) {
         renameFlow.restoredPath === subFile,
       renameFlow && { oldStillExists: renameFlow.oldStillExists, restoredPath: renameFlow.restoredPath }
     )
+
+    // 15. 渲染进程崩溃后关窗：主进程复位 isDirty / 关闭确认锁，win.close() 应立即放行，
+    //     不再等待已崩溃的渲染层自动保存（旧实现会挂 30s）。
+    //     放在所有 executeJavaScript 之后（崩溃后渲染层不可用）；关掉最后一个窗口会触发
+    //     window-all-closed → app.quit，这里临时 hold before-quit，等 results.json 写完再退出。
+    try {
+      const holdQuit = (event) => event.preventDefault()
+      app.on('before-quit', holdQuit)
+      crashQuitHold = holdQuit
+
+      // 先把文档改成脏状态：崩溃前未保存的内容无法落盘，但关窗必须立即放行、不弹保存询问/不等待
+      const crashDirty = await run(
+        'crash-prepare-dirty',
+        `const editor = document.getElementById('editor');
+         editor.focus();
+         editor.setSelectionRange(editor.value.length, editor.value.length);
+         document.execCommand('insertText', false, '\\n\\nCRASH_DIRTY_MARKER\\n');
+         await new Promise((resolve) => setTimeout(resolve, 380));
+         return { dirty: window.__qm.getState().dirty }`
+      )
+      const gonePromise = new Promise((resolve) => {
+        const timer = setTimeout(() => resolve({ fired: false, reason: 'timeout' }), 3000)
+        win.webContents.once('render-process-gone', (_event, details) => {
+          clearTimeout(timer)
+          resolve({ fired: true, reason: details && details.reason ? String(details.reason) : '' })
+        })
+      })
+      let crashError = null
+      try {
+        win.webContents.forcefullyCrashRenderer()
+      } catch (err) {
+        crashError = String((err && err.message) || err)
+        fail('crash-renderer', err)
+      }
+      const goneResult = await gonePromise
+      assert(
+        '渲染进程崩溃事件触发（render-process-gone）',
+        goneResult && goneResult.fired === true,
+        { gone: goneResult, dirtyBeforeCrash: crashDirty && crashDirty.dirty, crashError }
+      )
+      // 给主进程 render-process-gone 处理器一点时间复位 isDirty / closeDialogOpen / rendererGone
+      await delay(120)
+      const closed = await new Promise((resolve) => {
+        if (win.isDestroyed()) {
+          resolve(true)
+          return
+        }
+        const timer = setTimeout(() => resolve(false), 3000)
+        win.once('closed', () => {
+          clearTimeout(timer)
+          resolve(true)
+        })
+        try {
+          win.close()
+        } catch (err) {
+          clearTimeout(timer)
+          fail('crash-window-close', err)
+          resolve(false)
+        }
+      })
+      assert(
+        '渲染进程崩溃后 win.close() 在 3s 内直接放行（不挂 30s 自动保存等待）',
+        closed === true,
+        { closed, gone: goneResult, dirtyBeforeCrash: crashDirty && crashDirty.dirty }
+      )
+    } catch (err) {
+      fail('crash-close', err)
+    }
   } catch (err) {
     fail('unexpected', err)
   }
@@ -3516,6 +5178,11 @@ async function runE2E({ win, cli, paths }) {
     console.error('[e2e] 写入报告失败：', err)
   }
   console.log('[e2e] RESULT ' + JSON.stringify(summary))
+  // 崩溃关窗回归临时 hold 的 before-quit：报告写完后释放，让 main.js 的 finally 正常退出应用
+  if (crashQuitHold) {
+    app.removeListener('before-quit', crashQuitHold)
+    crashQuitHold = null
+  }
   return report
 }
 

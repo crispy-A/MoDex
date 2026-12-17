@@ -62,7 +62,11 @@ export function serializeSettingsBackup(settings, customCommands) {
 /**
  * 解析导入文本（JSON 字符串或已解析对象）。
  * 兼容 `{ version, settings, aiCustomCommands }` 与裸 settings 对象两种格式。
- * @returns {{ ok: true, patch: object, commands: object[] } | { ok: false, error: string }}
+ * 自定义指令的覆盖语义（避免导入裸 settings 时误清空现有指令）：
+ * - 来源显式提供 `aiCustomCommands`（顶层备份字段或 settings 内）且为数组 → 返回清洗后的数组；
+ *   空数组表示「清空指令」；
+ * - 来源未提供该字段（典型：裸 settings 对象）或格式不是数组 → 返回 null，表示保留现有指令。
+ * @returns {{ ok: true, patch: object, commands: object[] | null } | { ok: false, error: string }}
  */
 export function parseSettingsBackup(input) {
   let raw = input
@@ -85,9 +89,26 @@ export function parseSettingsBackup(input) {
   if (Object.prototype.hasOwnProperty.call(patch, 'shortcuts')) {
     patch.shortcuts = sanitizeShortcuts(patch.shortcuts)
   }
-  const commands = sanitizeCustomCommands(
-    Array.isArray(raw.aiCustomCommands) ? raw.aiCustomCommands : Array.isArray(source.aiCustomCommands) ? source.aiCustomCommands : []
-  )
-  if (!Object.keys(patch).length && !commands.length) return { ok: false, error: '没有可导入的设置项' }
+  const commands = readBackupCommands(raw, source)
+  if (!Object.keys(patch).length && commands === null) return { ok: false, error: '没有可导入的设置项' }
   return { ok: true, patch, commands }
+}
+
+/**
+ * 读取备份里显式提供的自定义指令：
+ * - 顶层 `aiCustomCommands`（备份格式）优先，其次 `settings.aiCustomCommands`（兼容把指令放进 settings 的导出）；
+ * - 只有显式提供且为数组时才返回清洗结果（空数组 = 清空），否则返回 null（不改现有指令）。
+ */
+function readBackupCommands(raw, source) {
+  if (Object.prototype.hasOwnProperty.call(raw, 'aiCustomCommands') && Array.isArray(raw.aiCustomCommands)) {
+    return sanitizeCustomCommands(raw.aiCustomCommands)
+  }
+  if (
+    source !== raw &&
+    Object.prototype.hasOwnProperty.call(source, 'aiCustomCommands') &&
+    Array.isArray(source.aiCustomCommands)
+  ) {
+    return sanitizeCustomCommands(source.aiCustomCommands)
+  }
+  return null
 }

@@ -6,6 +6,11 @@
 >
 > 视觉仍遵循 `docs/CODEX-UI-DESIGN.md` 的单色语言；本文档补充本轮新增的接口、状态与 UI 约定。
 
+> **supersede 注记（v1.1+ / v1.2）**：本文的多根工作区、`setRoots`、`__qm.rootFolders/activeFolder` 与根行 DOM 仍然有效；
+> 但工具栏在 v1.0.0 之后被 `docs/APP-MENUBAR-SPEC.md` 的「单条导航栏」扩展：4 个应用菜单按钮（`data-app-menu`）不计入 `data-action`，
+> v1.1 统一设置页又新增设置齿轮，因此工具栏 `[data-action]` 现为 **6 个**（`toggle-sidebar` / `view-edit` / `view-split` /
+> `view-preview` / `theme-toggle` / `open-settings`），本文 §3 / §5 中「恰好 5 个」的约定已被替代；其余约定（多根、`setRoots`、根行）继续有效。
+
 ## 1. 数据与接口变更
 
 ### 1.1 Settings（持久化）
@@ -39,7 +44,7 @@ getState(): {
   // ...既有字段，删除 rootFolder
   rootFolders: string[]       // 当前打开的文件夹，顺序=侧栏顺序
   activeFolder: string | null
-  treeFileCount: number       // 所有根的文件总数（可见节点）
+  treeFileCount: number       // 所有根已加载目录中的 Markdown 文件数（口径见 docs/RENDERER-SPEC.md §5）
 }
 openRoot(path: string): Promise<void>       // 添加一个根（已存在则展开并激活）
 openRoots(paths: string[]): Promise<void>   // 用给定列表替换当前根
@@ -126,21 +131,24 @@ removeRoot(path: string): Promise<void>     // 移除一个根（不删除磁盘
 
 保留：品牌（M + MoDex）、`[data-action="toggle-sidebar"]`、视图 tabs（`view-edit/split/preview`）、`[data-action="theme-toggle"]`。
 工具栏布局改为：品牌 + 侧栏开关 | 弹性空隙 | 视图 tabs + 主题切换，保持 40px 高、底部发丝线。
+（supersede：后续单条导航栏另加 4 个 `[data-app-menu]` 与 v1.1 设置齿轮 `open-settings`，`[data-action]` 现为 6 个，见 `docs/APP-MENUBAR-SPEC.md`；本节其余内容仍有效。）
 
 功能入口保留：应用菜单（文件/编辑/视图/帮助）、全局快捷键（Ctrl+N/O/S/Shift+S 等）、欢迎页三按钮、右键菜单。**不得新增其它工具栏按钮替代。**
 
 ## 4. 启动与持久化流程
 
 1. `bootstrap()` → settings；
-2. 若 `settings.openFolders` 非空 → `openRoots(openFolders)`；否则若 `initial.root` 存在 → `openRoot(initial.root)`；
-3. 打开根后调用 `api.setRoots(当前根列表)` 建立监听；
-4. 打开 CLI 指定的 `initial.file`（若存在）；
-5. 每次根列表/激活根变化：更新 `state`、渲染树、`api.setRoots`、`saveSettings`。
+2. 启动根由 `resolveStartupRoots(settings, initial.root)`（`src/renderer/js/util.js` 纯函数）决定：
+   - `restoreFoldersOnStartup !== false` 且 `settings.openFolders` 非空 → `replaceRoots(openFolders, activeFolder)` 恢复（`activeFolder` 不在列表则回落第一个）；
+   - 否则若 `initial.root` 存在 → `openRoot(initial.root)`（命令行参数仍优先于欢迎页；打开失败时清空运行时根）；
+   - 否则（关闭启动恢复且无 `initial.root`）→ `clearRuntimeRootFolders()` 清空运行时根 / 监听 / 侧栏与 `data-has-root` 状态，**保留** `settings.openFolders` / `activeFolder` 持久值，之后重新开启「启动时恢复上次文件夹」仍可恢复；
+3. 打开 / 移除 / 激活根由 `handleRootsChange` 统一更新 `state`、渲染树、`data-has-root`、`api.setRoots(当前根列表)`，并持久化 `openFolders` / `activeFolder` / `lastFolder`；
+4. 打开 CLI 指定的 `initial.file`（若存在）；否则 `startupMode === 'last-file'` 且 `settings.lastFile` 存在时打开上次文件。
 
 ## 5. e2e 约定（Lead 维护）
 
 - 断言 `getState().rootFolders` 数组；根行选择器 `#tree li.tree-item[data-root="true"]`。
-- 工具栏断言：`#toolbar [data-action="save"]` 等 5 个按钮必须不存在；`#toolbar` 的 data-action 集合必须恰好是 5 个（toggle-sidebar、view-edit、view-split、view-preview、theme-toggle）。
+- 工具栏断言：`#toolbar [data-action="save"]` 等 5 个操作按钮必须不存在；`#toolbar` 的 `[data-action]` 集合现为 6 个（`toggle-sidebar`、`view-edit`、`view-split`、`view-preview`、`theme-toggle`、`open-settings`；`data-ai-toggle` 不计入），与 `src/main/e2e.js` 及 `docs/APP-MENUBAR-SPEC.md` §5 一致。
 - 保存路径改由 Ctrl+S 键盘触发（不再依赖工具栏按钮）。
 - 多根场景：e2e 会添加第二个工作区根、校验根行数量/激活切换/跨根文件打开/移除根。
 - 右键菜单项动作名保持 `tree:new-file`、`tree:new-folder`、`tree:refresh`、`tree:reveal`、`tree:copy-path`，新增 `tree:remove-root`。

@@ -19,6 +19,7 @@ export const SHORTCUT_ACTIONS = Object.freeze([
   { id: 'view:edit', label: '编辑视图', group: '视图', combo: 'Ctrl+1' },
   { id: 'view:split', label: '分栏视图', group: '视图', combo: 'Ctrl+2' },
   { id: 'view:preview', label: '预览视图', group: '视图', combo: 'Ctrl+3' },
+  { id: 'view:live', label: '实时渲染视图', group: '视图', combo: 'Ctrl+4' },
   { id: 'view:toggle-sidebar', label: '显示 / 隐藏侧栏', group: '视图', combo: 'Ctrl+Shift+E' },
   { id: 'view:theme-toggle', label: '切换浅色 / 深色主题', group: '视图', combo: 'Ctrl+Shift+T' },
   { id: 'view:zoom-in', label: '放大字号', group: '视图', combo: 'Ctrl+=' },

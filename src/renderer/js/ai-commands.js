@@ -7,15 +7,15 @@
  *   - 输入框「/」命令菜单
  *   - 编辑器右键菜单「AI →」子项
  *
- * 字段契约（与 docs/AI-PANEL-SPEC.md §3.11 一致）：
+ * 字段契约（与 docs/AI-PANEL-SPEC.md §3.11 / §3.12 一致）：
  *   id      string  /^[A-Za-z0-9_-]{1,40}$/；内置指令以 "builtin:" 开头，自定义指令不允许占用该前缀
  *   label   string  1–24 字符
  *   prompt  string  1–2000 字符
- *   scope   'selection' | 'document' | 'none'   发送时需要附带什么
+ *   scope   'selection' | 'document' | 'none'   发送时需要附带什么（附带内容）
  *   apply   'insert' | 'replace' | 'append' | 'document' | 'none'
- *           回答去向：insert 插入到光标；replace 替换选区；append 追加到文末；
- *           document 回答是「完整的新全文」，走 diff 预览逐块应用；none 仅回答
- *           （仅 UI 默认，用户仍可改选）
+ *           回答去向（回答如何写回文档）：replace 替换选区；insert 插入到光标（有选区时插到选区末尾）；
+ *           append 追加到文末；document 回答是「完整的新全文」，整篇替换；none 仅回答、不写回。
+ *           「scope = 附带内容；apply = 回答去向」两者独立：写回类一律先进入编辑区审阅态。
  *   builtin boolean（只读，由代码写入；导入/设置中的该字段被忽略）
  */
 
@@ -27,7 +27,7 @@ const LABEL_MAX = 24
 const PROMPT_MAX = 2000
 const MAX_CUSTOM_COMMANDS = 40
 
-/** 插入类指令通用尾注：要求模型只输出正文，便于直接写回文档 */
+/** 写回片段类指令（replace / insert / append）通用尾注：要求模型只输出正文，便于写回 */
 const OUTPUT_ONLY_SUFFIX = '\n\n只输出改写后的正文，不要解释、不要加标题或代码围栏。'
 /** 全文类指令尾注：回答是完整新文档，供 diff 预览逐块应用；禁止省略 */
 const FULL_DOCUMENT_SUFFIX =
@@ -45,9 +45,11 @@ const BUILTIN_COMMANDS = Object.freeze([
   Object.freeze({
     id: 'builtin:continue',
     label: '续写',
-    prompt: '基于下面的内容，顺着思路继续写 2–3 段，保持人称、时态与文风一致。' + OUTPUT_ONLY_SUFFIX,
+    prompt:
+      '基于当前文档，顺着思路继续写 2–3 段，保持人称、时态与文风一致；只写新增段落，不要重复已有内容。' +
+      OUTPUT_ONLY_SUFFIX,
     scope: 'document',
-    apply: 'insert',
+    apply: 'append',
     builtin: true,
   }),
   Object.freeze({
@@ -107,7 +109,7 @@ const BUILTIN_COMMANDS = Object.freeze([
     label: '整理为表格',
     prompt: '把下面的内容整理成 Markdown 表格：第一行为表头，之后每行一条；信息不足的单元格留空。' + OUTPUT_ONLY_SUFFIX,
     scope: 'selection',
-    apply: 'insert',
+    apply: 'replace',
     builtin: true,
   }),
   Object.freeze({
@@ -185,14 +187,57 @@ function findCommand(list, id) {
 }
 
 /**
+ * 解析指令的写回计划（纯函数）：「scope = 附带内容；apply = 回答去向」。
+ *
+ * - mode：'none'（仅对话，不写回）| 'replace' | 'insert' | 'append' | 'document'
+ * - contextScope：实际附带的内容
+ *   - document 模式强制附带整篇文档（scope 被覆盖，不再要求选区）
+ *   - replace 模式：scope=document 附带整篇；scope=selection / none 一律附带选区（供改写）
+ *   - insert / append：按 scope 附带；none 不附带
+ *   - none：按 scope 附带
+ * - requiresSelection / requiresDocument：执行该指令的前置条件
+ *   - apply=replace 必须有选区（要替换的目标）
+ *   - 写回类（apply ≠ none）必须有文档；附带选区 / 附带文档时同样需要对应内容
+ * 返回的 ok/reason 即「当前文档状态下是否可用」，commandAvailability 直接复用它。
+ *
+ * @param {object|null} command
+ * @param {{ hasSelection?: boolean, hasDocument?: boolean }} [state]
+ * @returns {{ ok: boolean, reason?: string, mode: string, contextScope: 'selection'|'document'|'none', requiresSelection: boolean, requiresDocument: boolean }}
+ */
+function resolveEditPlan(command, { hasSelection = false, hasDocument = false } = {}) {
+  if (!command || typeof command !== 'object') {
+    return {
+      ok: false,
+      reason: '指令不存在',
+      mode: 'none',
+      contextScope: 'none',
+      requiresSelection: false,
+      requiresDocument: false,
+    }
+  }
+  const apply = APPLIES.includes(command.apply) ? command.apply : 'none'
+  const scope = SCOPES.includes(command.scope) ? command.scope : 'none'
+  const mode = apply
+  let contextScope
+  if (apply === 'document') contextScope = 'document'
+  else if (apply === 'replace') contextScope = scope === 'document' ? 'document' : 'selection'
+  else contextScope = scope
+  const requiresSelection = apply === 'replace' || contextScope === 'selection'
+  const requiresDocument = apply !== 'none' || contextScope === 'document'
+  let reason = ''
+  if (requiresSelection && !hasSelection) reason = '先在编辑器中选中文字'
+  else if (requiresDocument && !hasDocument) reason = '请先打开或新建一个文档'
+  const plan = { mode, contextScope, requiresSelection, requiresDocument }
+  return reason ? { ok: false, reason, ...plan } : { ok: true, ...plan }
+}
+
+/**
  * 判断指令在当前文档状态下是否可用。
  * @returns {{ ok: boolean, reason?: string }}
  */
 function commandAvailability(command, { hasDocument = false, hasSelection = false } = {}) {
-  if (!command) return { ok: false, reason: '指令不存在' }
-  if (command.scope === 'selection' && !hasSelection) return { ok: false, reason: '先在编辑器中选中文字' }
-  if (command.scope === 'document' && !hasDocument) return { ok: false, reason: '请先打开或新建一个文档' }
-  return { ok: true }
+  const plan = resolveEditPlan(command, { hasDocument, hasSelection })
+  return plan.ok ? { ok: true } : { ok: false, reason: plan.reason }
 }
 
 /**
@@ -340,6 +385,7 @@ export {
   sanitizeCustomCommands,
   mergeCommands,
   findCommand,
+  resolveEditPlan,
   commandAvailability,
   buildCommandPrompt,
   buildCommandUserText,

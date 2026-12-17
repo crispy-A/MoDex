@@ -5,13 +5,14 @@
  *
  * 约定：所有「文档/视图」类动作通过 menu:action 发给渲染层，由渲染层统一分发；
  * 这些菜单项用 registerAccelerator:false —— 仅展示快捷键提示，实际按键由渲染层 keydown 处理，
- * 避免菜单与页面重复触发。撤销/剪切/复制/粘贴/全选使用 Electron 原生 role，由系统处理。
+ * 避免菜单与页面重复触发。撤销 / 重做 / 全选经 menu:action 转给渲染层（实时渲染编辑器
+ * 需要走 CodeMirror 自己的撤销栈）；剪切 / 复制 / 粘贴保留 Electron 原生 role。
  */
 const { Menu, dialog, app } = require('electron')
 
 const SHORTCUTS_TEXT = [
   '文件：Ctrl+N 新建  ·  Ctrl+O 打开  ·  Ctrl+S 保存  ·  Ctrl+Shift+S 另存为  ·  Ctrl+W 关闭',
-  '视图：Ctrl+1 编辑  ·  Ctrl+2 分栏  ·  Ctrl+3 预览  ·  Ctrl+Shift+E 侧栏  ·  Ctrl+Shift+T 主题',
+  '视图：Ctrl+1 编辑  ·  Ctrl+2 分栏  ·  Ctrl+3 预览  ·  Ctrl+4 实时渲染  ·  Ctrl+Shift+E 侧栏  ·  Ctrl+Shift+T 主题',
   '字号：Ctrl+= 放大  ·  Ctrl+- 缩小  ·  Ctrl+0 重置',
   '编辑：Ctrl+F 查找  ·  Ctrl+B 加粗（编辑器内）/ 侧栏（编辑器外）  ·  Ctrl+I 斜体  ·  Ctrl+K 链接',
   '编辑：Tab 缩进两空格  ·  Enter 自动续写列表  ·  Esc 关闭查找栏',
@@ -36,7 +37,7 @@ function showAbout(parentWindow) {
     detail: [
       '轻量化 Markdown 编辑器桌面应用',
       '',
-      '· 实时 Markdown 预览，编辑 / 分栏 / 预览三种视图',
+      '· Markdown 编辑、分栏预览与实时渲染，共四种视图',
       '· 打开文件夹、文件树管理、新建文件与文件夹、重命名、删除到回收站',
       '· 本地优先：纯离线、无账号、无遥测',
       '',
@@ -82,13 +83,13 @@ function createAppMenu({ getWindow }) {
     {
       label: '编辑',
       submenu: [
-        { label: '撤销', role: 'undo', accelerator: 'CmdOrCtrl+Z' },
-        { label: '重做', role: 'redo', accelerator: 'CmdOrCtrl+Y' },
+        actionItem('撤销', 'edit:undo', 'CmdOrCtrl+Z'),
+        actionItem('重做', 'edit:redo', 'CmdOrCtrl+Y'),
         { type: 'separator' },
         { label: '剪切', role: 'cut', accelerator: 'CmdOrCtrl+X' },
         { label: '复制', role: 'copy', accelerator: 'CmdOrCtrl+C' },
         { label: '粘贴', role: 'paste', accelerator: 'CmdOrCtrl+V' },
-        { label: '全选', role: 'selectAll', accelerator: 'CmdOrCtrl+A' },
+        actionItem('全选', 'edit:select-all', 'CmdOrCtrl+A'),
         { type: 'separator' },
         actionItem('查找…', 'edit:find', 'CmdOrCtrl+F'),
       ],
@@ -99,6 +100,7 @@ function createAppMenu({ getWindow }) {
         actionItem('编辑模式', 'view:edit', 'CmdOrCtrl+1'),
         actionItem('分栏模式', 'view:split', 'CmdOrCtrl+2'),
         actionItem('预览模式', 'view:preview', 'CmdOrCtrl+3'),
+        actionItem('实时渲染', 'view:live', 'CmdOrCtrl+4'),
         { type: 'separator' },
         actionItem('显示 / 隐藏侧栏', 'view:toggle-sidebar', 'CmdOrCtrl+Shift+E'),
         actionItem('切换浅色 / 深色主题', 'view:theme-toggle', 'CmdOrCtrl+Shift+T'),

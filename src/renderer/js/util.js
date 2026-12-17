@@ -56,6 +56,21 @@ export function setHidden(node, hidden) {
   if (node) node.hidden = Boolean(hidden)
 }
 
+/**
+ * 让菜单容器 / 工具栏入口在 mousedown 时不抢焦点：点击菜单项执行「撤销 / 复制 / 全选」等
+ * 原生命令时，编辑器必须保持 activeElement，否则命令会落到按钮上。
+ * 只阻止 mousedown 的默认焦点转移，不阻止 pointerdown / click，因此菜单开关、外部点击关闭与
+ * 二级面板悬停逻辑都不受影响。
+ * @param {Element | Element[]} nodes 需要保持焦点的容器或入口
+ */
+export function keepFocusOnMousedown(nodes) {
+  const list = Array.isArray(nodes) ? nodes : [nodes]
+  for (const node of list) {
+    if (!node || typeof node.addEventListener !== 'function') continue
+    node.addEventListener('mousedown', (event) => event.preventDefault())
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 纯函数工具
 // ---------------------------------------------------------------------------
@@ -181,6 +196,90 @@ export function normalizeForCompare(target) {
 export function rootsSignature(rootFolders, activeFolder) {
   const list = Array.isArray(rootFolders) ? rootFolders.map((item) => normalizeForCompare(item)) : []
   return `${list.join('\n')}\n#${normalizeForCompare(activeFolder || '')}`
+}
+
+/** 最多同时打开的根文件夹数量（与 tree.js / 主进程契约一致） */
+export const MAX_ROOT_FOLDERS = 12
+
+/** 规范化持久化的根文件夹列表：绝对路径、去重（大小写不敏感）、最多 12 个，保持输入顺序 */
+export function normalizeOpenFolders(list) {
+  const result = []
+  if (!Array.isArray(list)) return result
+  for (const raw of list) {
+    if (typeof raw !== 'string') continue
+    const path = raw.trim()
+    if (!path || !isAbsolutePath(path)) continue
+    if (result.some((item) => normalizeForCompare(item) === normalizeForCompare(path))) continue
+    result.push(path)
+    if (result.length >= MAX_ROOT_FOLDERS) break
+  }
+  return result
+}
+
+/**
+ * 启动时侧栏文件夹恢复计划（纯函数，供 boot 与单测共用）：
+ * - `restoreFoldersOnStartup !== false` 且存在合法 openFolders → 恢复这些根，激活 activeFolder（不在列表中回落第一个）
+ * - 否则若命令行传了 initial.root → 只打开该目录（initial.root 仍优先于欢迎页）
+ * - 否则 → `mode: 'none'`：调用方需清空运行时根状态，但保留 settings.openFolders 持久值
+ *   （用户以后重新开启「启动时恢复上次文件夹」时仍能恢复）。
+ * @returns {{ mode: 'restore'|'initial'|'none', roots: string[], active: string|null, initialRoot: string|null }}
+ */
+export function resolveStartupRoots(settings, initialRoot = null) {
+  const source = settings && typeof settings === 'object' ? settings : {}
+  const roots = source.restoreFoldersOnStartup !== false ? normalizeOpenFolders(source.openFolders) : []
+  if (roots.length > 0) {
+    const wanted = typeof source.activeFolder === 'string' ? source.activeFolder : null
+    const active =
+      wanted && roots.some((item) => normalizeForCompare(item) === normalizeForCompare(wanted))
+        ? wanted
+        : roots[0]
+    return { mode: 'restore', roots, active, initialRoot: null }
+  }
+  const initial = typeof initialRoot === 'string' ? initialRoot.trim() : ''
+  if (initial) return { mode: 'initial', roots: [], active: null, initialRoot: initial }
+  return { mode: 'none', roots: [], active: null, initialRoot: null }
+}
+
+/**
+ * 设置页模态打开时，全局快捷键动作是否允许继续触发（纯函数）：
+ * 只放行「打开 / 关闭设置」（app:settings）；其余应用级动作（含用户自定义组合）一律不触发。
+ */
+export function isShortcutAllowedInSettings(action) {
+  return action === 'app:settings'
+}
+
+/**
+ * 外部文件变更事件的处理决策（纯函数，供 handleExternalFileChange 与保存后重放共用）：
+ * - deleted 且磁盘上确实不存在 → 'deleted'（展示删除提示条）
+ * - deleted 但重放时 pathInfo 已确认文件仍存在 → 按「已修改（无版本）」继续判断
+ * - changed 且版本与当前 baseVersion 或自己刚写出的版本相同 → 'hide'（不是外部修改，避免误报）
+ * - 干净文档 → 'reload'（自动重载）；脏文档 → 'changed'（展示提示条）
+ * @param {{ kind?: string, version?: { hash?: string } | null }} payload
+ * @param {{ dirty?: boolean, baseVersionHash?: string | null }} doc
+ * @param {{ exists?: boolean | null, selfWrittenHashes?: Set<string> | string[] }} [context]
+ * @returns {'deleted'|'hide'|'reload'|'changed'}
+ */
+export function resolveExternalChangeAction(payload, doc, context = {}) {
+  const { exists = null, selfWrittenHashes = [] } = context || {}
+  const kind = payload && payload.kind === 'deleted' ? 'deleted' : 'changed'
+  if (kind === 'deleted') {
+    // deleted 事件只在保存后重放时可能过时：调用方先用 pathInfo 复核磁盘存在性。
+    // 仍不存在（或无法确认）→ 删除提示条；仍存在 → 视为 changed（无版本），交给下面统一判断。
+    if (exists !== true) return 'deleted'
+  }
+  const versionHash =
+    kind === 'deleted' || !payload || !payload.version || typeof payload.version.hash !== 'string'
+      ? ''
+      : payload.version.hash
+  const baseHash = doc && typeof doc.baseVersionHash === 'string' ? doc.baseVersionHash : ''
+  const selfHashes =
+    selfWrittenHashes instanceof Set
+      ? selfWrittenHashes
+      : new Set(Array.isArray(selfWrittenHashes) ? selfWrittenHashes : [])
+  // 当前基准版本或自己保存时写出的版本（含保存链中间轮次）：不算外部修改
+  if (versionHash && (versionHash === baseHash || selfHashes.has(versionHash))) return 'hide'
+  if (!doc || !doc.dirty) return 'reload'
+  return 'changed'
 }
 
 /**

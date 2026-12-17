@@ -9,3 +9,5 @@ artifacts/
 .obsidian/
 # MoDex 未保存文档的默认文件名，仅忽略项目根下的这一个
 /未命名.md
+# DSH / ACL 修复工具产物（本地排障记录，不属于项目源码）
+.acl-recovery/

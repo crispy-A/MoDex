@@ -17,6 +17,7 @@ import {
   mergeCommands,
   mergeImported,
   parseCommandsImport,
+  resolveEditPlan,
   sanitizeCommand,
   sanitizeCustomCommands,
   serializeCommands,
@@ -25,8 +26,8 @@ import {
   stripOuterFence,
 } from '../src/renderer/js/ai-commands.js'
 
-test('内置指令：id 唯一、字段合法、按去向附带对应输出约束', () => {
-  assert.ok(BUILTIN_COMMANDS.length >= 10)
+test('内置指令：11 条、id 唯一、字段合法、按去向附带对应输出约束', () => {
+  assert.equal(BUILTIN_COMMANDS.length, 11, '内置指令固定 11 条')
   assert.equal(new Set(BUILTIN_IDS).size, BUILTIN_COMMANDS.length)
   for (const command of BUILTIN_COMMANDS) {
     assert.ok(command.id.startsWith('builtin:'), command.id)
@@ -47,6 +48,35 @@ test('内置指令：id 唯一、字段合法、按去向附带对应输出约�
   const polishAll = BUILTIN_COMMANDS.find((command) => command.id === 'builtin:polish-all')
   assert.equal(fixTypo.apply, 'document')
   assert.equal(polishAll.apply, 'document')
+})
+
+test('内置指令写回语义：continue=document+append、to-table=selection+replace，其余不变', () => {
+  const byId = Object.fromEntries(BUILTIN_COMMANDS.map((command) => [command.id, command]))
+  // 续写：回答是续写片段 → 追加到文末（旧版 document+insert 会用片段替换整篇，属错配）
+  assert.equal(byId['builtin:continue'].scope, 'document')
+  assert.equal(byId['builtin:continue'].apply, 'append')
+  assert.match(byId['builtin:continue'].prompt, /当前文档/, '续写应基于当前文档')
+  assert.match(byId['builtin:continue'].prompt, /只输出改写后的正文/)
+  // 整理为表格：回答是表格正文 → 替换选中的原文（旧版 insert 会把表格插到选区末尾）
+  assert.equal(byId['builtin:to-table'].scope, 'selection')
+  assert.equal(byId['builtin:to-table'].apply, 'replace')
+  assert.match(byId['builtin:to-table'].prompt, /只输出改写后的正文/)
+  // 选区改写类：selection + replace
+  for (const id of ['builtin:polish', 'builtin:expand', 'builtin:condense', 'builtin:translate-en', 'builtin:translate-zh']) {
+    assert.equal(byId[id].scope, 'selection', `${id} scope`)
+    assert.equal(byId[id].apply, 'replace', `${id} apply`)
+  }
+  // 全文类：document + document；总结 / 大纲：document + none
+  assert.equal(byId['builtin:fix-typo'].scope, 'document')
+  assert.equal(byId['builtin:fix-typo'].apply, 'document')
+  assert.equal(byId['builtin:polish-all'].scope, 'document')
+  assert.equal(byId['builtin:polish-all'].apply, 'document')
+  for (const id of ['builtin:summary', 'builtin:outline']) {
+    assert.equal(byId[id].scope, 'document', `${id} scope`)
+    assert.equal(byId[id].apply, 'none', `${id} apply`)
+    assert.ok(!byId[id].prompt.includes('只输出改写后的正文'), `${id} 仅回答不加写回尾注`)
+    assert.ok(!byId[id].prompt.includes('完整文档'), `${id} 仅回答不加全文尾注`)
+  }
 })
 
 test('sanitizeCommand：合法输入保留，非法字段回落或整条拒绝', () => {
@@ -124,17 +154,94 @@ test('mergeCommands / findCommand：自定义在前，内置在后，按 id 查�
   assert.equal(findCommand(null, 'x'), null)
 })
 
-test('commandAvailability：scope 决定是否需要选区 / 文档', () => {
-  const selection = { id: 's', label: 's', prompt: 'p', scope: 'selection', apply: 'replace' }
-  const document_ = { id: 'd', label: 'd', prompt: 'p', scope: 'document', apply: 'none' }
-  const none = { id: 'n', label: 'n', prompt: 'p', scope: 'none', apply: 'none' }
+/** 只保留写回计划字段，便于断言映射（ok/reason 另测） */
+function planOf(scope, apply, state = { hasSelection: true, hasDocument: true }) {
+  const plan = resolveEditPlan({ id: 'x', label: 'x', prompt: 'p', scope, apply }, state)
+  return {
+    mode: plan.mode,
+    contextScope: plan.contextScope,
+    requiresSelection: plan.requiresSelection,
+    requiresDocument: plan.requiresDocument,
+  }
+}
 
-  assert.equal(commandAvailability(selection, { hasSelection: false }).ok, false)
-  assert.match(commandAvailability(selection, { hasSelection: false }).reason, /选中/)
-  assert.equal(commandAvailability(selection, { hasSelection: true }).ok, true)
-  assert.equal(commandAvailability(document_, { hasDocument: false }).ok, false)
-  assert.equal(commandAvailability(document_, { hasDocument: true }).ok, true)
-  assert.equal(commandAvailability(none, {}).ok, true)
+test('resolveEditPlan：scope=附带内容、apply=回答去向，各组合映射正确', () => {
+  // apply=none：仅对话，不写回；上下文按 scope
+  assert.deepEqual(planOf('selection', 'none'), { mode: 'none', contextScope: 'selection', requiresSelection: true, requiresDocument: false })
+  assert.deepEqual(planOf('document', 'none'), { mode: 'none', contextScope: 'document', requiresSelection: false, requiresDocument: true })
+  assert.deepEqual(planOf('none', 'none'), { mode: 'none', contextScope: 'none', requiresSelection: false, requiresDocument: false })
+
+  // apply=replace：替换选区；scope=selection→选区，scope=document→整篇，scope=none→强制选区
+  assert.deepEqual(planOf('selection', 'replace'), { mode: 'replace', contextScope: 'selection', requiresSelection: true, requiresDocument: true })
+  assert.deepEqual(planOf('document', 'replace'), { mode: 'replace', contextScope: 'document', requiresSelection: true, requiresDocument: true })
+  assert.deepEqual(planOf('none', 'replace'), { mode: 'replace', contextScope: 'selection', requiresSelection: true, requiresDocument: true })
+
+  // apply=insert：插入到光标；上下文按 scope；diff 以整篇为原文 → 必须写回文档
+  assert.deepEqual(planOf('selection', 'insert'), { mode: 'insert', contextScope: 'selection', requiresSelection: true, requiresDocument: true })
+  assert.deepEqual(planOf('document', 'insert'), { mode: 'insert', contextScope: 'document', requiresSelection: false, requiresDocument: true })
+  assert.deepEqual(planOf('none', 'insert'), { mode: 'insert', contextScope: 'none', requiresSelection: false, requiresDocument: true })
+
+  // apply=append：追加到文末；上下文按 scope
+  assert.deepEqual(planOf('selection', 'append'), { mode: 'append', contextScope: 'selection', requiresSelection: true, requiresDocument: true })
+  assert.deepEqual(planOf('document', 'append'), { mode: 'append', contextScope: 'document', requiresSelection: false, requiresDocument: true })
+  assert.deepEqual(planOf('none', 'append'), { mode: 'append', contextScope: 'none', requiresSelection: false, requiresDocument: true })
+
+  // apply=document：回答是完整新文，上下文强制整篇（scope 被覆盖）；整篇替换
+  for (const scope of ['selection', 'document', 'none']) {
+    assert.deepEqual(planOf(scope, 'document'), { mode: 'document', contextScope: 'document', requiresSelection: false, requiresDocument: true })
+  }
+
+  // 非法枚举回落 none；指令缺失
+  assert.deepEqual(planOf('weird', 'weird'), { mode: 'none', contextScope: 'none', requiresSelection: false, requiresDocument: false })
+  const missing = resolveEditPlan(null)
+  assert.equal(missing.ok, false)
+  assert.equal(missing.reason, '指令不存在')
+  assert.equal(missing.mode, 'none')
+})
+
+test('commandAvailability：apply=replace 需选区、写回类需文档、scope=selection 仍需选区', () => {
+  const cmd = (scope, apply) => ({ id: 'x', label: 'x', prompt: 'p', scope, apply })
+
+  // 选区润色（selection+replace）：选区与文档缺一不可
+  const polish = cmd('selection', 'replace')
+  assert.equal(commandAvailability(polish, { hasSelection: false, hasDocument: true }).ok, false)
+  assert.match(commandAvailability(polish, { hasSelection: false, hasDocument: true }).reason, /选中/)
+  assert.equal(commandAvailability(polish, { hasSelection: true, hasDocument: false }).ok, false)
+  assert.match(commandAvailability(polish, { hasSelection: true, hasDocument: false }).reason, /文档/)
+  assert.equal(commandAvailability(polish, { hasSelection: true, hasDocument: true }).ok, true)
+
+  // document+replace：上下文带整篇，但 replace 仍必须有选区
+  const replaceDoc = cmd('document', 'replace')
+  assert.equal(commandAvailability(replaceDoc, { hasSelection: false, hasDocument: true }).ok, false)
+  assert.match(commandAvailability(replaceDoc, { hasSelection: false, hasDocument: true }).reason, /选中/)
+  assert.equal(commandAvailability(replaceDoc, { hasSelection: true, hasDocument: true }).ok, true)
+
+  // 续写（document+append）：无需选区，但写回需要文档
+  const cont = cmd('document', 'append')
+  assert.equal(commandAvailability(cont, { hasDocument: false }).ok, false)
+  assert.match(commandAvailability(cont, { hasDocument: false }).reason, /文档/)
+  assert.equal(commandAvailability(cont, { hasDocument: true }).ok, true)
+  assert.equal(commandAvailability(cont, { hasSelection: false, hasDocument: true }).ok, true)
+
+  // append/insert + scope=selection：仍需选区（附带内容要用）
+  for (const apply of ['append', 'insert']) {
+    assert.equal(commandAvailability(cmd('selection', apply), { hasSelection: false, hasDocument: true }).ok, false)
+    assert.equal(commandAvailability(cmd('selection', apply), { hasSelection: true, hasDocument: true }).ok, true)
+  }
+  // insert + scope=none：只需文档
+  assert.equal(commandAvailability(cmd('none', 'insert'), { hasDocument: false }).ok, false)
+  assert.equal(commandAvailability(cmd('none', 'insert'), { hasDocument: true }).ok, true)
+
+  // apply=document + scope=selection：上下文强制整篇，不再要求选区
+  assert.equal(commandAvailability(cmd('selection', 'document'), { hasSelection: false, hasDocument: true }).ok, true)
+  assert.equal(commandAvailability(cmd('selection', 'document'), { hasSelection: false, hasDocument: false }).ok, false)
+
+  // 仅回答类：scope 决定需要什么；scope=none 无前置条件
+  assert.equal(commandAvailability(cmd('selection', 'none'), { hasSelection: false }).ok, false)
+  assert.match(commandAvailability(cmd('selection', 'none'), { hasSelection: false }).reason, /选中/)
+  assert.equal(commandAvailability(cmd('document', 'none'), { hasDocument: false }).ok, false)
+  assert.equal(commandAvailability(cmd('document', 'none'), { hasDocument: true }).ok, true)
+  assert.equal(commandAvailability(cmd('none', 'none'), {}).ok, true)
   assert.equal(commandAvailability(null).ok, false)
 })
 
@@ -143,9 +250,16 @@ test('buildCommandPrompt：apply 为 none 时原样；否则确保带「只输�
   const withSuffix = buildCommandPrompt(plain)
   assert.ok(withSuffix.endsWith('只输出改写后的正文，不要解释、不要加标题或代码围栏。'))
   assert.equal(withSuffix.split('只输出改写后的正文').length - 1, 1)
+  // append 与 insert / replace 同属「回答是片段」→ 同样追加只输出正文尾注
+  const append = buildCommandPrompt({ ...plain, apply: 'append' })
+  assert.ok(append.endsWith('只输出改写后的正文，不要解释、不要加标题或代码围栏。'))
+  assert.equal(append.split('只输出改写后的正文').length - 1, 1)
   // 内置指令已经带后缀，不应重复
   const builtin = findCommand(BUILTIN_COMMANDS, 'builtin:polish')
   assert.equal(buildCommandPrompt(builtin), builtin.prompt)
+  // 续写（append）内置已带尾注，不重复
+  const continueCmd = findCommand(BUILTIN_COMMANDS, 'builtin:continue')
+  assert.equal(buildCommandPrompt(continueCmd), continueCmd.prompt)
   // apply=none 不加后缀
   assert.equal(buildCommandPrompt({ ...plain, apply: 'none' }), '续写这段。')
   // applyMode 覆盖

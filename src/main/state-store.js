@@ -8,7 +8,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const THEMES = ['system', 'light', 'dark']
-const VIEW_MODES = ['edit', 'split', 'preview']
+const VIEW_MODES = ['edit', 'split', 'preview', 'live']
 const PREVIEW_STYLES = ['codex', 'github', 'vue', 'notion', 'feishu', 'tailwind', 'serif']
 const AI_MODELS = ['deepseek-flash', 'deepseek-v4-pro']
 const AI_PANEL_MODES = ['closed', 'open', 'rail']

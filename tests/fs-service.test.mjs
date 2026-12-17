@@ -361,6 +361,109 @@ test('saveImage：拒绝不支持的 MIME、空数据、超限数据；目录不
   assert.ok(result.relative.endsWith('.svg'))
 })
 
+test('saveImage：base64 严格校验（非法字符/填充/长度、解码前体积上限）', async (t) => {
+  const dir = await makeTempDir(t)
+  const assetsDir = path.join(dir, 'assets')
+  const valid = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64')
+
+  // 这些串若直接交给 Buffer.from(str, 'base64') 会被静默忽略/截断后「解码成功」，必须在解码前拒绝
+  const invalid = [
+    '!!!!',
+    'AAAAA',
+    'AA=A',
+    'A===',
+    'AAAA====',
+    'AAAA!!!!',
+    '@@@@',
+    'abc',
+    `data:image/png;base64,${valid}`,
+  ]
+  for (const bad of invalid) {
+    const result = await svc.saveImage(dir, { mime: 'image/png', base64: bad })
+    assert.equal(result.ok, false, `应拒绝：${JSON.stringify(bad)}`)
+    assert.equal(result.code, 'EINVAL', `错误码：${JSON.stringify(bad)}`)
+  }
+  // 空串 / 纯空白 → 空数据 EINVAL
+  for (const empty of ['', '   \n\t']) {
+    const result = await svc.saveImage(dir, { mime: 'image/png', base64: empty })
+    assert.equal(result.ok, false, JSON.stringify(empty))
+    assert.equal(result.code, 'EINVAL', JSON.stringify(empty))
+  }
+  // 非法输入不会创建 assets/，也没有任何文件落盘
+  assert.equal(fs.existsSync(assetsDir), false)
+
+  // 合法 base64（含换行/空格）照常落盘
+  const wrapped = valid.replace(/(.{4})/g, '$1\n')
+  const okResult = await svc.saveImage(dir, { mime: 'image/png', base64: wrapped })
+  assert.equal(okResult.ok, true)
+  assert.deepEqual(await fsp.readFile(okResult.path), Buffer.from('89504e470d0a1a0a', 'hex'))
+
+  // 解码前长度上限：超过 20MB 的 base64 直接 IMAGE_TOO_LARGE，不分配解码缓冲、不落盘
+  const huge = 'A'.repeat(Math.ceil((svc.MAX_IMAGE_BYTES + 1024) / 3) * 4)
+  const tooLarge = await svc.saveImage(dir, { mime: 'image/png', base64: huge })
+  assert.equal(tooLarge.ok, false)
+  assert.equal(tooLarge.code, 'IMAGE_TOO_LARGE')
+  assert.equal((await fsp.readdir(assetsDir)).length, 1)
+})
+
+test('resolveSaveImageDir：只允许当前活动文档所在目录（先校验绝对路径再 resolve）', () => {
+  const activeDir = path.join(os.tmpdir(), 'modex-docs')
+  const activeFile = path.join(activeDir, 'note.md')
+  const otherRoot = path.join(os.tmpdir(), 'modex-other-root')
+
+  const allowed = svc.resolveSaveImageDir(activeDir, activeFile)
+  assert.equal(allowed.ok, true)
+  assert.equal(allowed.dirPath, activeDir)
+
+  // 尾随分隔符 / 含 . 与 .. 的等价路径 resolve 后仍匹配
+  assert.equal(svc.resolveSaveImageDir(`${activeDir}${path.sep}`, activeFile).ok, true)
+  assert.equal(svc.resolveSaveImageDir(path.join(activeDir, '.', 'nested', '..'), activeFile).ok, true)
+  // 大小写不敏感（Windows 盘符/目录大小写常不一致）
+  assert.equal(svc.resolveSaveImageDir(activeDir.toUpperCase(), activeFile).ok, true)
+
+  // 其它已打开根、活动目录的子目录、上级目录：一律 EACCES
+  for (const dir of [otherRoot, path.join(activeDir, 'assets'), path.dirname(activeDir)]) {
+    const result = svc.resolveSaveImageDir(dir, activeFile)
+    assert.equal(result.ok, false, dir)
+    assert.equal(result.code, 'EACCES', dir)
+    assert.match(result.error, /当前文档所在目录/)
+  }
+
+  // 未打开/未命名文档（无 activeFilePath 或非法值）：EACCES
+  for (const active of [null, undefined, '', '   ', 'relative.md', 42]) {
+    const result = svc.resolveSaveImageDir(activeDir, active)
+    assert.equal(result.ok, false, String(active))
+    assert.equal(result.code, 'EACCES', String(active))
+  }
+})
+
+test('resolveSaveImageDir：空值、非字符串、相对路径、NUL 先校验再 resolve → EINVAL', () => {
+  const activeDir = path.join(os.tmpdir(), 'modex-docs')
+  const activeFile = path.join(activeDir, 'note.md')
+  const cases = [
+    undefined,
+    null,
+    '',
+    '   ',
+    42,
+    {},
+    [],
+    true,
+    '.',
+    './',
+    'assets',
+    'note.md',
+    '..\\..\\evil',
+    'C:relative',
+    `${activeDir}\u0000`,
+  ]
+  for (const raw of cases) {
+    const result = svc.resolveSaveImageDir(raw, activeFile)
+    assert.equal(result.ok, false, JSON.stringify(raw))
+    assert.equal(result.code, 'EINVAL', JSON.stringify(raw))
+  }
+})
+
 test('makeImageFileName：时间戳 + 内容哈希，扩展名跟随 MIME', () => {
   const data = Buffer.from('abc')
   const now = () => new Date(2026, 0, 2, 3, 4, 5)

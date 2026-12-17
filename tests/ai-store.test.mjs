@@ -75,10 +75,31 @@ test('sanitizeSession：保留 message.model 与 incompleteReason', () => {
     ],
   })
   assert.equal(session.messages[0].model, 'deepseek-v4-pro')
+  assert.equal(session.messages[0].status, 'incomplete', 'status=incomplete 必须原样保留')
   assert.equal(session.messages[0].incompleteReason, 'max_output_tokens')
   assert.equal(session.messages[1].incompleteReason.length, 200)
   assert.equal(session.messages[2].incompleteReason, undefined)
   assert.equal(session.messages[3].incompleteReason, undefined)
+})
+
+test('sanitizeSession：status 白名单为 done / error / cancelled / incomplete，未知状态回落 done', () => {
+  const session = sanitizeSession({
+    id: 's_status',
+    title: '状态枚举',
+    messages: [
+      { id: 'm_1', role: 'assistant', content: 'a', status: 'done' },
+      { id: 'm_2', role: 'assistant', content: 'b', status: 'error' },
+      { id: 'm_3', role: 'assistant', content: 'c', status: 'cancelled' },
+      { id: 'm_4', role: 'assistant', content: 'd', status: 'incomplete', incompleteReason: 'max_output_tokens' },
+      { id: 'm_5', role: 'assistant', content: 'e', status: 'weird' },
+      { id: 'm_6', role: 'assistant', content: 'f' },
+    ],
+  })
+  assert.deepEqual(
+    session.messages.map((message) => message.status),
+    ['done', 'error', 'cancelled', 'incomplete', 'done', 'done']
+  )
+  assert.equal(session.messages[3].incompleteReason, 'max_output_tokens')
 })
 
 test('ai-store：message.model 与 incompleteReason 保存后重新读取仍在', async (t) => {
@@ -110,7 +131,46 @@ test('ai-store：message.model 与 incompleteReason 保存后重新读取仍在'
   const restored = await reopened.get('s_test1')
   assert.ok(restored, '会话应可读回')
   assert.equal(restored.messages[1].model, 'deepseek-v4-pro')
+  assert.equal(restored.messages[1].status, 'incomplete', '恢复历史后截断状态不能丢')
   assert.equal(restored.messages[1].incompleteReason, 'max_output_tokens')
+})
+
+test('ai-store：incomplete 消息落盘并恢复后仍保留 status 与 incompleteReason（截断提示不丢）', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'modex-ai-store-incomplete-'))
+  t.after(async () => {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+  })
+  const filePath = path.join(dir, 'sessions.json')
+  const store = createAiStore({ filePath })
+  const now = Date.now()
+  await store.save(
+    makeSession({
+      id: 's_incomplete',
+      title: '被截断的回答',
+      messages: [
+        { id: 'm_1', role: 'user', content: '写一篇长文', createdAt: now },
+        {
+          id: 'm_2',
+          role: 'assistant',
+          content: '前半段……',
+          reasoning: '思考过程',
+          status: 'incomplete',
+          incompleteReason: 'max_output_tokens',
+          usage: { input: 100, output: 8192, total: 8292 },
+          durationMs: 3210,
+          createdAt: now + 1,
+        },
+      ],
+    })
+  )
+  const reopened = createAiStore({ filePath })
+  const restored = await reopened.get('s_incomplete')
+  assert.equal(restored.messages.length, 2)
+  assert.equal(restored.messages[1].status, 'incomplete')
+  assert.equal(restored.messages[1].incompleteReason, 'max_output_tokens')
+  assert.equal(restored.messages[1].content, '前半段……')
+  assert.deepEqual(restored.messages[1].usage, { input: 100, output: 8192, total: 8292 })
+  assert.equal(restored.messages[1].durationMs, 3210)
 })
 
 test('ai-store：保存/读取/列表/删除与持久化', async (t) => {

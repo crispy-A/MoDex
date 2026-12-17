@@ -93,6 +93,59 @@ function requireAbsolutePath(targetPath, label = '路径') {
 }
 
 /**
+ * 解析并校验 `fs:save-image` 的目标目录（纯函数，不访问文件系统）。
+ *
+ * 安全策略（见 docs/CONTRACTS.md saveImage 契约）：
+ * - `rawDirPath` 必须是「非空字符串 + 绝对路径」；**先校验再 resolve**，否则空串/相对路径会被
+ *   `path.resolve` 变成当前工作目录并被误判为绝对路径；
+ * - 只允许当前活动文档所在目录（`dirname(activeFilePath)`），大小写不敏感（Windows 盘符/目录大小写常不一致）；
+ *   没有活动文档（未命名或未打开文档）或目录不是活动文档目录时返回 EACCES。
+ *
+ * @param {unknown} rawDirPath 渲染层传入的 dirPath
+ * @param {string|null|undefined} activeFilePath 主进程记录的当前活动文档路径
+ * @returns {{ ok: true, dirPath: string } | { ok: false, code: string, error: string }}
+ */
+function resolveSaveImageDir(rawDirPath, activeFilePath) {
+  const invalid = requireAbsolutePath(rawDirPath, '文档目录')
+  if (invalid) return invalid
+  const dirPath = path.resolve(rawDirPath)
+
+  if (
+    typeof activeFilePath !== 'string' ||
+    activeFilePath.trim() === '' ||
+    !path.isAbsolute(activeFilePath)
+  ) {
+    return fail('EACCES', '当前没有已保存的活动文档，图片只能保存到当前文档所在目录')
+  }
+  const activeDir = path.dirname(path.resolve(activeFilePath))
+  // 统一小写比较：Windows/macOS 路径大小写不敏感，同一路径的盘符/目录大小写可能不同
+  if (activeDir.toLowerCase() !== dirPath.toLowerCase()) {
+    return fail('EACCES', '只能把图片保存到当前文档所在目录')
+  }
+  return ok({ dirPath })
+}
+
+/**
+ * 判断当前文件 watcher（监听父目录）收到的事件文件名是否命中正在监听的 basename。
+ * - `filename` 为空（部分平台/事件不提供文件名）时保守返回 true，交由后续 inspect + 哈希去重兜底；
+ * - Windows/macOS 文件系统默认大小写不敏感，按小写比较；其它平台精确比较。
+ * 纯函数，便于单测。
+ *
+ * @param {string|Buffer|null|undefined} filename fs.watch 回调的 filename
+ * @param {string} baseName 正在监听的文件名（path.basename）
+ * @param {string} [platform] 平台标识（单测可注入）
+ */
+function matchesWatchedFileName(filename, baseName, platform = process.platform) {
+  if (filename === null || filename === undefined || filename === '') return true
+  if (typeof baseName !== 'string' || !baseName) return false
+  const name = String(filename)
+  if (platform === 'win32' || platform === 'darwin') {
+    return name.toLowerCase() === baseName.toLowerCase()
+  }
+  return name === baseName
+}
+
+/**
  * 校验文件/文件夹名。
  * @param {string} name 用户输入的名称（可含首尾空格，会被裁剪）
  * @param {{ requireMarkdown?: boolean }} options
@@ -297,6 +350,28 @@ function makeImageFileName(data, ext, now = () => new Date()) {
 }
 
 /**
+ * 严格解析 base64 图片数据，返回 Buffer 或错误信封。
+ * - 先去掉空白（容忍换行/空格），再校验标准 base64 字母表、末尾 0–2 个 `=` 填充与 4 的倍数长度；
+ *   `Buffer.from(str, 'base64')` 会静默忽略非法字符/截断，因此必须先拒绝；
+ * - 解码前按长度估算体积，超上限直接 IMAGE_TOO_LARGE，避免为超大 payload 先分配解码缓冲区。
+ * @param {unknown} rawBase64
+ * @returns {{ ok: true, data: Buffer } | { ok: false, code: string, error: string }}
+ */
+function decodeImageBase64(rawBase64) {
+  if (typeof rawBase64 !== 'string') return fail('EINVAL', '图片数据不是合法的 base64')
+  const compact = rawBase64.replace(/\s+/g, '')
+  if (compact.length === 0) return fail('EINVAL', '图片数据为空')
+  // 标准 base64：4 字符一组，填充只能在末尾且最多 2 个
+  if (compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) {
+    return fail('EINVAL', '图片数据不是合法的 base64')
+  }
+  const padding = compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0
+  const decodedLength = (compact.length / 4) * 3 - padding
+  if (decodedLength > MAX_IMAGE_BYTES) return fail('IMAGE_TOO_LARGE', ERROR_TEXT.IMAGE_TOO_LARGE)
+  return ok({ data: Buffer.from(compact, 'base64') })
+}
+
+/**
  * 保存粘贴 / 拖入的图片到 `<dirPath>/assets/`，返回可用于 Markdown 的相对引用。
  * - 只接受 IMAGE_MIME_EXTENSIONS 里的 MIME，按 MIME 决定扩展名（不信任调用方给的文件名）
  * - 单文件 ≤ 20 MB；目录不存在时创建；写入用 wx（不覆盖已有文件，同名视为已存在成功）
@@ -313,12 +388,10 @@ async function saveImage(dirPath, payload = {}, options = {}) {
   if (!ext) return fail('UNSUPPORTED_IMAGE', ERROR_TEXT.UNSUPPORTED_IMAGE)
 
   let data = payload.data
-  if (data == null && typeof payload.base64 === 'string') {
-    try {
-      data = Buffer.from(payload.base64, 'base64')
-    } catch {
-      return fail('EINVAL', '图片数据不是合法的 base64')
-    }
+  if (data == null && payload.base64 != null) {
+    const decoded = decodeImageBase64(payload.base64)
+    if (!decoded.ok) return decoded
+    data = decoded.data
   }
   if (!(data instanceof Uint8Array) || data.length === 0) return fail('EINVAL', '图片数据为空')
   if (data.length > MAX_IMAGE_BYTES) return fail('IMAGE_TOO_LARGE', ERROR_TEXT.IMAGE_TOO_LARGE)
@@ -505,6 +578,8 @@ module.exports = {
   ok,
   mapError,
   isMarkdownPath,
+  resolveSaveImageDir,
+  matchesWatchedFileName,
   validateName,
   listDir,
   readFile,

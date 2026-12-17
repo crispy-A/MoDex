@@ -25,5 +25,8 @@ jobs:
       - name: Syntax check
         run: npm run check
 
+      - name: Live editor bundle check
+        run: npm run check:live
+
       - name: Unit tests
         run: npm test

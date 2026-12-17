@@ -106,7 +106,7 @@
 | 外观 | 主题（跟随系统 / 浅色 / 深色） | 分段控件 | `theme`（现有） |
 | 启动 | 恢复上次打开的文件夹 | 开关 | `restoreFoldersOnStartup`（默认 `true`） |
 | 启动 | 启动时打开（欢迎页 / 上次文件） | 下拉 | `startupMode`（默认 `'welcome'`） |
-| 界面 | 默认视图（编辑 / 分栏 / 预览） | 分段控件 | `viewMode`（现有） |
+| 界面 | 默认视图（编辑 / 分栏 / 预览 / 实时渲染） | 分段控件 | `viewMode`（现有；`live` 为实时渲染） |
 | 界面 | 显示侧栏 | 开关 | `sidebarVisible`（现有） |
 | 界面 | 侧栏宽度 | 步进器（180–520） | `sidebarWidth`（现有） |
 
@@ -152,8 +152,9 @@
 
 ### 4.5 快捷键
 
-- 只读分组表：文件 5 行、视图 4 行、编辑 6 行、AI 与设置 4 行（数据来自 `APP_MENU_DEFS` 与 `onGlobalKeydown`，单一来源）。
-- 顶部说明「只读」：自定义按键、冲突检测、恢复默认属于 P2，不伪造 UI。
+- 分组快捷键表（17 个应用级动作）：文件 5、编辑 1、视图 9、AI 与设置 2；数据来自 `shortcuts.js` 默认表（与 `APP_MENU_DEFS` / `onGlobalKeydown` 单一来源）。
+- 已实现 P2 自定义：点「录制」后按下新组合键即保存（Esc 取消）；冲突检测与保留键拒绝；单行「恢复默认」与「全部恢复默认」。`settings.shortcuts` 只存与默认值不同的覆盖，实际按键 = 默认表 + 覆盖（`resolveShortcuts` / `resolveShortcutAction`）；菜单项右侧提示仍显示默认组合。
+- **设置页快捷键隔离**：`settings.js` 在 window capture 阶段处理录制态、Esc、Tab 焦点循环与 Ctrl+F 聚焦搜索；除 `app:settings`（默认 Ctrl+,，或用户改绑后的组合，经 `isSettingsShortcutPassthrough` 判定）外，其余 Ctrl/Meta 组合只 `stopPropagation()`、不 `preventDefault()`——不会误触后台动作，撤销 / 复制 / 粘贴等默认编辑行为仍作用于当前控件。`app.js` `onGlobalKeydown` 以 `isShortcutAllowedInSettings(action)`（仅 `app:settings`）兜底。
 - 页面内搜索也覆盖快捷键名称（如搜「侧栏」可直接命中）。
 
 ### 4.6 关于与数据
@@ -162,6 +163,7 @@
 | --- | --- | --- |
 | 版本 | MoDex 版本（`bootstrap.appVersion`）、运行环境（`api.versions`）、界面语言（简体中文） | 「查看更新日志」用 `openExternal` 打开 GitHub Releases |
 | 本机数据 | 数据目录 `userData`、最近打开记录、AI 本地数据 | 打开目录 / 清空记录 / 清除全部 AI 数据 |
+| 设置备份 | 导出（复制 JSON）/ 导入（文件或剪贴板）/ 状态提示 | `settings-backup.js` + `applyImportedSettings`；导入语义见 §7.5 |
 | 开源与致谢 | MIT License、第三方组件、项目主页 | 打开 LICENSE / THIRD-PARTY-NOTICES / GitHub |
 | 隐私说明 | 本地优先、不上传、唯一联网功能是 AI | 说明条 |
 
@@ -244,7 +246,7 @@
 
 ### 7.1 打开 / 关闭 / 深链
 
-- `openSettings(pageId?)`：默认打开上次访问的分区（内存记忆，不落盘）；`Ctrl+,` 在开/关间切换。
+- `openSettings(pageId?)`：默认打开上次访问的分区（内存记忆，不落盘）；`app:settings`（默认 `Ctrl+,`，可在设置页改绑）在开/关间切换。
 - AI 面板齿轮 → `openSettings('ai')`；帮助菜单两项 → `openSettings('shortcuts' | 'about')`。
 - 关闭：`Esc`、右上 ×、底栏「完成」、点击遮罩；关闭后焦点回到触发元素。
 - 打开设置时关闭其它浮层（查找栏、应用菜单、AI 弹层），避免 Esc 抢焦点；设置页 z-index 300，低于 toast 999。
@@ -273,6 +275,11 @@
 - 「管理指令…」进入 **AI 指令子页**：内置 11 条只读列表、自定义指令增删改、导入 / 导出 JSON、新建 / 编辑表单；保存后行内计数同步刷新。
 - 「清除本地会话」：确认框列出数量，默认**保留当前对话**、删除其余历史；完成后行内计数更新。
 - 「清空最近记录」「清除 AI 数据」「打开数据目录」走现有 `clearRecent` / `deleteSession` / `revealInExplorer`；数据目录路径取自新增的 `paths.userData`。
+- **设置备份导入**（`importSettingsBackup`）：`parseSettingsBackup` 返回 `{ patch, commands }`。自定义指令语义为「显式数组才覆盖」：来源显式提供 `aiCustomCommands` 数组（顶层备份字段或 `settings.aiCustomCommands`）→ 覆盖（`[]` 表示清空）；未提供（如裸 settings 对象）→ `commands = null`，保留现有指令，避免误清空。三种成功状态文案均含「已导入设置」并 toast「设置已导入」：
+  - 未提供指令 →「已导入设置（备份未包含自定义指令，已保留现有指令）」；
+  - 导入 N 条（N > 0）→「已导入设置，并导入 N 条自定义指令」；
+  - 显式 `[]` →「已导入设置，已清空自定义指令」。
+- 备份导入经 `applyImportedSettings` 交由主进程按 Settings 契约清洗并即时应用（外观 / 面板 / 设置页同步）；失败时设置不变，状态显示「导入失败：…」。
 
 ---
 
@@ -283,7 +290,7 @@
 | 通用 | 主题 | seg | `theme` | P0 |
 | 通用 | 恢复上次打开的文件夹 | switch | `restoreFoldersOnStartup` | P1（新字段） |
 | 通用 | 启动时打开 | select | `startupMode` | P1（新字段） |
-| 通用 | 默认视图 | seg | `viewMode` | P0 |
+| 通用 | 默认视图（含实时渲染） | seg | `viewMode` | P0 |
 | 通用 | 显示侧栏 | switch | `sidebarVisible` | P0 |
 | 通用 | 侧栏宽度 | stepper | `sidebarWidth` | P0 |
 | 编辑 | 正文字号 | stepper | `fontSize` | P0 |
@@ -444,8 +451,8 @@ previewWidth: 'comfortable' | 'wide' | 'full'   // 默认 'comfortable'
 | 旧界面退役 | `#ai-settings`、`#ai-commands` 两个弹窗 DOM 与 `ai-panel.js` 内对应逻辑删除；面板所有「设置」入口走 `deps.openSettings(page)` |
 | 工程 | `settings.js` 新增；`app.js` 接线（入口 / 快捷键 / 保存 / 面板同步）；`styles.css` 新增设置页章节；`icons.js` 新增 pencil/eye/keyboard/external/chevronLeft；e2e 专项断言与单测（`tests/qa-settings-page.test.mjs`） |
 | P1 偏好 | `restoreFoldersOnStartup` / `startupMode` / `editorFont` / `tabSize` / `wordWrap` / `previewSyncScroll` / `previewWidth`：设置页控件 + 启动恢复逻辑 + 编辑器 Tab/字体/换行 + 预览同步/宽度 + `Bootstrap.paths.userData` 与「本机数据」 |
-| P2 快捷键 | 16 个应用级动作可自定义；默认表 + `settings.shortcuts` 覆盖；录制 / 冲突检测 / 行重置 / 全部恢复；编辑器内置键位为保留键；`app.js` 全局 keydown 改为映射驱动 |
-| P2 设置备份 | 「关于与数据 → 设置备份」复制 JSON 导出、文件/剪贴板导入；只含可移植偏好（不含 Key、会话、最近列表、已打开文件夹、窗口位置），导入经主进程清洗并即时应用 |
+| P2 快捷键 | 17 个应用级动作可自定义；默认表 + `settings.shortcuts` 覆盖；录制 / 冲突检测 / 行重置 / 全部恢复；编辑器内置键位为保留键；`app.js` 全局 keydown 改为映射驱动；设置页打开时只放行 `app:settings`（含改绑），其余 Ctrl/Meta 组合捕获隔离且不阻止默认编辑 |
+| P2 设置备份 | 「关于与数据 → 设置备份」复制 JSON 导出、文件/剪贴板导入；只含可移植偏好（不含 Key、会话、最近列表、已打开文件夹、窗口位置），导入经主进程清洗并即时应用；自定义指令按「显式数组才覆盖 / `[]` 清空 / 未提供保留」处理，三种成功状态文案均含「已导入设置」 |
 
 ### 14.2 与设计稿的差异（有意）
 
@@ -454,8 +461,11 @@ previewWidth: 'comfortable' | 'wide' | 'full'   // 默认 'comfortable'
 - P1 / P2 已全部按 §4 / §8 落地；页面没有假开关。
 - 快捷键自定义**有意只覆盖应用级动作**：编辑器内置键位（Ctrl+Z/X/C/V/A/B/I/K、Tab、Enter 等）不参与自定义，避免破坏编辑体验；录制时与保留键位或其它动作冲突会被拒绝。
 - 设置备份**有意不含** API Key、AI 会话、最近列表、已打开文件夹与窗口位置：前两者敏感，后三者机器相关。
+- 设置备份导入对自定义指令采用「**显式提供才覆盖**」：裸 settings 备份不会清空现有指令，只有显式空数组才清空；避免换机导入偏好时误删本机自定义指令。
 
-### 14.3 验证
+### 14.3 验证（2026-12-12 历史记录）
+
+> 下列数字为 2026-12-12 设置页落地时的历史记录；当前基线以 `README.md` 测试区与 `npm test` 为准。
 
 - `npm run check`：70/70 源文件语法通过。
 - `npm test`：207/207（设置页契约、快捷键纯函数、设置备份纯函数、P1/P2 清洗与持久化等）。

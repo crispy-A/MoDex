@@ -179,31 +179,50 @@ function createAiService({
     const context = normalizeContext(payload && payload.context)
     if (active) return fail('BUSY', '正在生成上一条回答，请先停止')
 
-    const key = await credentials.getKey()
-    if (!key) return fail('NO_KEY', '请先在 AI 设置中配置 API Key')
-
-    // 生成参数在发送时从设置读取：渲染层无法伪造请求参数，主进程统一裁剪与限额
-    const settings = store.getSettings()
-    const request = buildResponsesRequest({
-      baseUrl,
-      model,
-      messages,
-      context,
-      maxOutputTokens: settings.aiMaxOutputTokens,
-      contextWindow: settings.aiContextWindow,
-      reasoningEffort: settings.aiReasoningEffort,
-    })
+    // 在任何 await 之前同步占位 active：并发 send 的第二个调用会立即拿到 BUSY，
+    // 而不是等到 credentials.getKey() 返回后才互相覆盖 active（旧实现两者都能通过）。
+    // 之后任何提前返回 / 异常都只清理自己的占位（仅当 active 仍是本 record）。
     const record = { requestId, controller: new AbortController(), cancelled: false }
     active = record
-    void runStream(record, request, key)
-      .catch((err) => {
-        console.error('[ai] 请求异常：', err && err.message)
-        emit({ requestId, type: 'failed', error: errorFrom(err) })
+    const clearActive = () => {
+      if (active === record) active = null
+    }
+
+    try {
+      const key = await credentials.getKey()
+      if (!key) {
+        clearActive()
+        return fail('NO_KEY', '请先在 AI 设置中配置 API Key')
+      }
+      // 凭据读取期间被取消：不发起请求，直接回 cancelled（渲染层据此退出生成态）
+      if (record.cancelled) {
+        clearActive()
+        emit({ requestId, type: 'cancelled' })
+        return ok()
+      }
+      // 生成参数在发送时从设置读取：渲染层无法伪造请求参数，主进程统一裁剪与限额
+      const settings = store.getSettings()
+      const request = buildResponsesRequest({
+        baseUrl,
+        model,
+        messages,
+        context,
+        maxOutputTokens: settings.aiMaxOutputTokens,
+        contextWindow: settings.aiContextWindow,
+        reasoningEffort: settings.aiReasoningEffort,
       })
-      .finally(() => {
-        if (active === record) active = null
-      })
-    return ok()
+      void runStream(record, request, key)
+        .catch((err) => {
+          console.error('[ai] 请求异常：', err && err.message)
+          emit({ requestId, type: 'failed', error: errorFrom(err) })
+        })
+        .finally(clearActive)
+      return ok()
+    } catch (err) {
+      // 校验 / 构造请求 / 读设置异常：清理占位，让后续请求可以继续
+      clearActive()
+      return { ok: false, error: errorFrom(err) }
+    }
   }
 
   function cancel(_event, payload = {}) {

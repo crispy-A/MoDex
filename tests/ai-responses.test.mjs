@@ -11,6 +11,7 @@ import {
   normalizeResponseFailed,
   normalizeHttpError,
   normalizeNetworkError,
+  streamResponses,
 } from '../src/main/ai/responses-client.js'
 import { CONTEXT_LIMIT, MODEL_MAX_OUTPUT_TOKENS } from '../src/main/ai/provider-registry.js'
 
@@ -186,4 +187,130 @@ test('normalizeNetworkError：网络错误可重试', () => {
   assert.equal(error.code, 'NETWORK')
   assert.equal(error.retryable, true)
   assert.ok(error.detail.includes('ECONNRESET'))
+})
+
+// ---------------------------------------------------------------------------
+// streamResponses：终态判定与「连接提前结束」失败
+// ---------------------------------------------------------------------------
+
+/** 用一段 SSE 文本构造 fetch 响应（读完即关闭连接） */
+function sseBodyResponse(events) {
+  const encoder = new TextEncoder()
+  const text = events
+    .map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+    .join('')
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(text))
+        controller.close()
+      },
+    }),
+    { status: 200, headers: { 'content-type': 'text/event-stream' } }
+  )
+}
+
+const STREAM_BODY = {
+  url: 'http://mock.local/responses',
+  headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+  body: { model: 'deepseek-flash' },
+  firstByteTimeoutMs: 2000,
+  idleTimeoutMs: 2000,
+}
+
+test('streamResponses：收到 completed → 成功，增量按顺序回调', async () => {
+  const deltas = []
+  const result = await streamResponses({
+    ...STREAM_BODY,
+    fetchImpl: async () =>
+      sseBodyResponse([
+        { event: 'response.created', data: { type: 'response.created' } },
+        { event: 'response.output_text.delta', data: { type: 'response.output_text.delta', delta: '你好' } },
+        { event: 'response.output_text.delta', data: { type: 'response.output_text.delta', delta: '，MoDex' } },
+        {
+          event: 'response.completed',
+          data: { type: 'response.completed', response: { usage: { input_tokens: 3, output_tokens: 4 } } },
+        },
+      ]),
+    onEvent: (event) => deltas.push(event),
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.terminal.type, 'completed')
+  assert.deepEqual(result.terminal.usage, { input: 3, output: 4, total: 7 })
+  assert.equal(typeof result.durationMs, 'number')
+  assert.deepEqual(
+    deltas.map((event) => event.delta),
+    ['你好', '，MoDex']
+  )
+})
+
+test('streamResponses：已收到部分 delta 后提前 EOF（无终态事件）→ NETWORK 失败', async () => {
+  const deltas = []
+  const result = await streamResponses({
+    ...STREAM_BODY,
+    fetchImpl: async () =>
+      sseBodyResponse([
+        { event: 'response.created', data: { type: 'response.created' } },
+        { event: 'response.output_text.delta', data: { type: 'response.output_text.delta', delta: '前半段' } },
+        { event: 'response.output_text.delta', data: { type: 'response.output_text.delta', delta: '，还没写完' } },
+        // 连接在此关闭：没有 response.completed / incomplete / failed
+      ]),
+    onEvent: (event) => deltas.push(event),
+  })
+  assert.equal(result.ok, false, '未收到终态事件不得当成功')
+  assert.equal(result.terminal, undefined)
+  assert.equal(result.error.code, 'NETWORK')
+  assert.equal(result.error.message, '连接提前结束，回答可能不完整，请重试')
+  assert.equal(result.error.retryable, true)
+  // 已收到的增量仍应回调给调用方（面板可展示半截内容）
+  assert.deepEqual(
+    deltas.map((event) => event.delta),
+    ['前半段', '，还没写完']
+  )
+})
+
+test('streamResponses：空流直接 EOF → NETWORK 失败', async () => {
+  const result = await streamResponses({
+    ...STREAM_BODY,
+    fetchImpl: async () => sseBodyResponse([]),
+    onEvent: () => {},
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'NETWORK')
+  assert.equal(result.error.retryable, true)
+  assert.match(result.error.message, /连接提前结束/)
+})
+
+test('streamResponses：incomplete / failed 终态 → ok:true 且 terminal 透传（由 ai-service 发对应事件）', async () => {
+  const incomplete = await streamResponses({
+    ...STREAM_BODY,
+    fetchImpl: async () =>
+      sseBodyResponse([
+        { event: 'response.output_text.delta', data: { type: 'response.output_text.delta', delta: '半截' } },
+        {
+          event: 'response.incomplete',
+          data: {
+            type: 'response.incomplete',
+            response: { usage: { input_tokens: 1, output_tokens: 2 }, incomplete_details: { reason: 'max_output_tokens' } },
+          },
+        },
+      ]),
+    onEvent: () => {},
+  })
+  assert.equal(incomplete.ok, true)
+  assert.equal(incomplete.terminal.type, 'incomplete')
+  assert.equal(incomplete.terminal.reason, 'max_output_tokens')
+  assert.deepEqual(incomplete.terminal.usage, { input: 1, output: 2, total: 3 })
+
+  const failed = await streamResponses({
+    ...STREAM_BODY,
+    fetchImpl: async () =>
+      sseBodyResponse([
+        { event: 'response.failed', data: { type: 'response.failed', response: { error: { code: 'rate_limit_exceeded' } } } },
+      ]),
+    onEvent: () => {},
+  })
+  assert.equal(failed.ok, true)
+  assert.equal(failed.terminal.type, 'failed')
+  assert.equal(failed.terminal.error.code, 'RATE_LIMIT')
 })

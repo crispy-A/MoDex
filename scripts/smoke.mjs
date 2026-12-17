@@ -34,7 +34,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 /**
  * 本地 Mock AI 服务（DeepSeek Responses 协议）：
  * e2e 不依赖真实 API Key；通过 --ai-base-url 指向这里。
- * 剧本：普通回答 / 上下文回答 / 指令回答（带围栏与客套，供写回剥离验证）/ 慢速流（停止测试）/ 429 / 500。
+ * 剧本：普通回答 / 上下文回答 / 指令回答（带围栏与客套，供写回剥离验证）/ 慢速流（停止测试）/ 429 / 500 /
+ * 提前 EOF（delta 后直接断开）/ 截断 incomplete（response.incomplete）/ 空回复（仅围栏包裹空白）。
  * GET /__last-request 返回最近一次请求的摘要（model / instructions / hasContext / contextName / contextChars / isCommand …）。
  */
 async function startMockAiServer() {
@@ -132,6 +133,17 @@ async function startMockAiServer() {
 
       writeEvent('response.created', { type: 'response.created', response: { id: 'resp_mock', status: 'in_progress' } })
 
+      // 提前 EOF：只发一段 delta 就断开连接（不发任何终态事件），验证主进程按 NETWORK 失败处理、
+      // 渲染层显示可重试错误卡，而不是把半截回答当成功
+      if (userText.includes('触发提前结束')) {
+        writeEvent('response.output_text.delta', {
+          type: 'response.output_text.delta',
+          delta: '回答到一半，连接就断开了。',
+        })
+        timers.push(setTimeout(() => res.end(), 40))
+        return
+      }
+
       if (userText.includes('慢速')) {
         // 每 150ms 一段，共 80 段，留足时间点「停止生成」
         let index = 0
@@ -155,6 +167,54 @@ async function startMockAiServer() {
         return
       }
 
+      // 截断（incomplete）：先发一段正文，再以 response.incomplete 结束（没有 completed）。
+      // 写回类指令不得写回文档；面板消息应为 data-status="incomplete" 且随会话持久化保留
+      if (userText.includes('触发截断')) {
+        const segments = ['路面的光被拉成细线，', '像一串没说完的话。']
+        let index = 0
+        const tick = () => {
+          if (index < segments.length) {
+            writeEvent('response.output_text.delta', { type: 'response.output_text.delta', delta: segments[index] })
+            index += 1
+            timers.push(setTimeout(tick, 20))
+            return
+          }
+          writeEvent('response.incomplete', {
+            type: 'response.incomplete',
+            response: {
+              id: 'resp_mock',
+              status: 'incomplete',
+              incomplete_details: { reason: 'max_output_tokens' },
+              usage: { input_tokens: 40, output_tokens: 4096, total_tokens: 4136 },
+            },
+          })
+          res.end()
+        }
+        tick()
+        return
+      }
+
+      // 空回复：只返回会被剥壳清空的围栏空白，验证「模型返回了空内容」分支（不写回、不进审阅态）
+      if (userText.includes('触发空回复')) {
+        const segments = ['```markdown\n', '   \n', '```']
+        let index = 0
+        const tick = () => {
+          if (index < segments.length) {
+            writeEvent('response.output_text.delta', { type: 'response.output_text.delta', delta: segments[index] })
+            index += 1
+            timers.push(setTimeout(tick, 20))
+            return
+          }
+          writeEvent('response.completed', {
+            type: 'response.completed',
+            response: { id: 'resp_mock', status: 'completed', usage: { input_tokens: 8, output_tokens: 2 } },
+          })
+          res.end()
+        }
+        tick()
+        return
+      }
+
       // 全文类指令（prompt 含「完整文档」）：从 <当前文档> 取原文，做 3 处确定性修改后返回完整新文，
       // 供 diff 预览验收（3 个 hunk；其中 1 处默认勾选、可取消）
       if (lastRequest.isCommand && /完整文档/.test(userText)) {
@@ -169,6 +229,11 @@ async function startMockAiServer() {
         // 翻转式替换：无论原文处于哪个状态，每次都产生 3 处确定性修改（不依赖前序用例）
         // 翻转式替换：判断原文处于「原始 / 已改」哪个状态，整体切到另一个状态，保证每次都有 3 处修改
         const alreadyEdited = source.includes('示例文档（已校对）')
+        // 超长文档回归专用：原文 >5000 行时，返回一段很短的「新全文」。
+        // 说明：diffLines 任一侧超 5000 行都会返回 null（oversize），让新全文保持短小是为了避免
+        // Chromium 在长文本框里 insertText 5000+ 行的布局开销（实测 5000 行约 19s），缩短 E2E 时间；
+        // 「原文超长 → 直接替换为短新文 + Ctrl+Z 恢复长文」仍完整覆盖 oversize 写回与撤销路径。
+        const oversizeScript = /触发超长文档审阅/.test(userText)
         let modified = alreadyEdited
           ? source
               .replace('这是一份用于验收预览渲染的示例文档（已校对）', '这是一份用于验收预览渲染的示例文档')
@@ -180,7 +245,8 @@ async function startMockAiServer() {
               .replace('MoDex 是一个**轻量化**的 Markdown 桌面编辑器', 'MoDex 是一个**轻量**的 Markdown 桌面编辑器')
         lastRequest.editedState = alreadyEdited ? 'reverting' : 'applying'
           .replace('MoDex 是一个**轻量化**的 Markdown 桌面编辑器', 'MoDex 是一个**轻量**的 Markdown 桌面编辑器')
-        if (modified === source) modified = `${source}\n\n（mock 未能定位修改点）`
+        if (oversizeScript) modified = '（mock 超长文档替换结果）\n'
+        else if (modified === source) modified = `${source}\n\n（mock 未能定位修改点）`
         const chunks = []
         for (let offset = 0; offset < modified.length; offset += 120) chunks.push(modified.slice(offset, offset + 120))
         let index = 0
@@ -424,10 +490,11 @@ async function main() {
     process.stderr.write(chunk)
   })
 
+  // 总超时：基线约 130s；新增写回边界 / 崩溃关窗等 E2E 用例后留足余量（仍远小于人工验收时长）
   const timeout = setTimeout(() => {
-    console.error('[smoke] 超时（180s），强制结束进程')
+    console.error('[smoke] 超时（240s），强制结束进程')
     child.kill()
-  }, 180000)
+  }, 240000)
 
   const exitCode = await new Promise((resolve) => {
     child.on('exit', (code) => resolve(code))

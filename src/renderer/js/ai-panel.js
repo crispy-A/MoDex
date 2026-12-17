@@ -16,14 +16,15 @@ import { icons } from './icons.js'
 import { renderMarkdown } from './markdown.js'
 import { buildSessionSnapshot } from './session-snapshot.js'
 import { createAiAgent } from './ai-agent.js'
+import { buildEditSettlement } from './ai-apply.js'
 import {
   BUILTIN_COMMANDS,
   COMMAND_APPLIES,
-  COMMAND_SCOPES,
   buildCommandPrompt,
   commandAvailability,
   findCommand,
   mergeCommands,
+  resolveEditPlan,
   sanitizeCustomCommands,
 } from './ai-commands.js'
 import {
@@ -50,6 +51,7 @@ const DEFAULT_MODEL = 'deepseek-flash'
 const HINT_NORMAL = 'Enter 发送 · Shift+Enter 换行'
 const HINT_GENERATING = '生成中 · 可随时停止'
 const PANEL_MODES = ['closed', 'open', 'rail']
+const CONTEXT_SCOPES = ['selection', 'document', 'none']
 const OVERLAY_MAX_WIDTH = 1180
 const MIN_PANEL_WIDTH = 320
 const MAX_PANEL_WIDTH = 560
@@ -143,9 +145,23 @@ export function initAiPanel(deps = {}) {
     toast,
     getSelection: () => {
       const doc = docContext()
-      return { start: doc.selectionStart ?? 0, end: doc.selectionEnd ?? 0, text: String(doc.selectionText || '') }
+      // 预览区选区没有 textarea 偏移：保持 null，供 Agent 判断能否做 replace / 插到哪里
+      return {
+        start: Number.isInteger(doc.selectionStart) ? doc.selectionStart : null,
+        end: Number.isInteger(doc.selectionEnd) ? doc.selectionEnd : null,
+        text: String(doc.selectionText || ''),
+      }
     },
-    getDocument: () => ({ content: String(docContext().content || ''), path: docContext().path || null }),
+    getDocument: () => {
+      const doc = docContext()
+      const fileName = doc.fileName || (doc.path ? String(doc.path).split(/[\\/]/).pop() : '')
+      return {
+        content: String(doc.content || ''),
+        path: doc.path || null,
+        fileName,
+        hasDocument: Boolean(fileName && typeof doc.content === 'string'),
+      }
+    },
   })
 
   const appEl = $('#app')
@@ -441,6 +457,11 @@ export function initAiPanel(deps = {}) {
         }
       }
     }
+    if (doc.selectionFrom === 'editor') {
+      // 实时渲染编辑器（CM6）的选区矩形由编辑器按视口坐标提供
+      const rect = deps.getEditorSelectionRect?.()
+      if (rect) return rect
+    }
     const textarea = $('#editor')
     if (!textarea) return null
     // textarea 没有直接的选区矩形 API：用镜像 div 测量（与常见做法一致，只在需要时计算一次）
@@ -495,7 +516,7 @@ export function initAiPanel(deps = {}) {
     const doc = docContext()
     const fileName = doc.fileName || (doc.path ? String(doc.path).split(/[\\/]/).pop() : '')
     const selectionText = typeof doc.selectionText === 'string' ? doc.selectionText : ''
-    return { hasDocument: Boolean(fileName && typeof doc.content === 'string'), hasSelection: selectionText.length > 0 }
+    return { hasDocument: Boolean(fileName && typeof doc.content === 'string'), hasSelection: selectionText.trim().length > 0 }
   }
 
   /** 当前状态下指令是否可用；不可用时带中文原因（禁用态 title / 右键菜单 hint） */
@@ -517,16 +538,18 @@ export function initAiPanel(deps = {}) {
     document: 'fileMd',
     none: 'ai',
   })
-  const COMMAND_SCOPE_HINT = Object.freeze({
-    selection: '选区',
-    document: '文档',
-    none: '通用',
+  /** 附带内容（scope）标签：说明这次请求会带上什么 */
+  const COMMAND_ATTACH_LABEL = Object.freeze({
+    selection: '附带选区',
+    document: '附带当前文档',
+    none: '不附带内容',
   })
-  const COMMAND_APPLY_LABEL = Object.freeze({
-    insert: '改写',
-    replace: '改写',
-    append: '改写',
-    document: '改写',
+  /** 回答去向（apply）标签：说明回答如何写回文档 */
+  const COMMAND_MODE_LABEL = Object.freeze({
+    replace: '替换选区',
+    insert: '插入到光标',
+    append: '追加到文末',
+    document: '整篇替换',
     none: '仅回答',
   })
 
@@ -540,6 +563,7 @@ export function initAiPanel(deps = {}) {
       renderedCommandKey = key
       commandListEl.replaceChildren()
       for (const command of commands) {
+        const plan = resolveEditPlan(command)
         const card = el('button', {
           type: 'button',
           className: 'ai-quick',
@@ -549,7 +573,7 @@ export function initAiPanel(deps = {}) {
         if (alias) card.dataset.quickPrompt = alias
         const icon = el('span', {
           className: `ai-quick-icon${command.builtin ? '' : ' is-custom'}`,
-          html: icons[COMMAND_ICON[command.scope]] || icons.ai,
+          html: icons[COMMAND_ICON[plan.contextScope]] || icons.ai,
           'aria-hidden': 'true',
         })
         const sub = el('span', { className: 'ai-quick-sub' })
@@ -581,23 +605,21 @@ export function initAiPanel(deps = {}) {
     }
   }
 
-  /** 是否为「明确要求改文档」的指令：回答会进入编辑区审阅态，由用户保留 / 撤销 / 重新生成 */
-  function isEditCommand(command) {
-    return Boolean(command) && command.apply !== 'none'
-  }
-
   function scopeTitle(command) {
-    const scope =
-      command.scope === 'selection' ? '改写选中内容' : command.scope === 'document' ? '改写当前文档' : '不附带文档'
-    return isEditCommand(command) ? `${scope} · 在编辑区预览修改` : `${scope} · 仅回答`
+    const plan = resolveEditPlan(command)
+    const attach = COMMAND_ATTACH_LABEL[plan.contextScope] || '不附带内容'
+    if (plan.mode === 'none') return `${attach} · 仅回答`
+    return `${COMMAND_MODE_LABEL[plan.mode] || '写回'} · 在编辑区预览修改 · ${attach}`
   }
 
   function cardSubtitle(command, selectionText) {
     if (command.id === 'builtin:polish') {
       return selectionText ? `已选 ${selectionText.length} 字` : '先在编辑器中选中文字'
     }
-    const scope = COMMAND_SCOPE_HINT[command.scope] || '通用'
-    return `${scope} · ${isEditCommand(command) ? '预览修改' : '仅回答'}`
+    const plan = resolveEditPlan(command)
+    const attach = COMMAND_ATTACH_LABEL[plan.contextScope] || '不附带内容'
+    if (plan.mode === 'none') return `仅回答 · ${attach}`
+    return `${COMMAND_MODE_LABEL[plan.mode] || '写回'} · ${attach}`
   }
 
   function updateQuickPrompts() {
@@ -607,7 +629,9 @@ export function initAiPanel(deps = {}) {
 
   /**
    * 执行指令。
-   * - 写回类（apply ≠ none）→ 走 Agent：编辑区原位 diff 审阅态（保留 / 撤销 / 重新生成）
+   * 写回语义：「scope = 附带内容；apply = 回答去向」，由 resolveEditPlan 统一解析。
+   * - 写回类（apply ≠ none）→ 走 Agent：编辑区原位 diff 审阅态（保留 / 撤销 / 重新生成），
+   *   传入 mode（去向）与 contextScope（实际附带内容）
    * - 仅回答（apply = none，如总结 / 大纲）→ 普通对话，不改文档
    */
   async function runCommand(commandId) {
@@ -628,13 +652,13 @@ export function initAiPanel(deps = {}) {
     }
     if (mode !== 'open') setMode('open', { focus: false })
     const userText = buildCommandPrompt(command)
-    if (!isEditCommand(command)) {
-      const doc = docContext()
+    const plan = resolveEditPlan(command, commandDocState())
+    if (plan.mode === 'none') {
       await sendMessage(userText, {
         commandId: command.id,
         applyMode: 'none',
-        forceContext: command.scope === 'document',
-        selectionOnly: command.scope === 'selection',
+        forceContext: plan.contextScope === 'document',
+        selectionOnly: plan.contextScope === 'selection',
       })
       return true
     }
@@ -644,7 +668,8 @@ export function initAiPanel(deps = {}) {
     }
     const result = await aiAgent.edit({
       instruction: userText,
-      scope: command.scope === 'document' ? 'document' : 'selection',
+      mode: plan.mode,
+      contextScope: plan.contextScope,
     })
     return Boolean(result?.ok)
   }
@@ -684,6 +709,12 @@ export function initAiPanel(deps = {}) {
       }
       for (const command of list) {
         const availability = commandAvailabilityFor(command)
+        const plan = resolveEditPlan(command, commandDocState())
+        const attach = COMMAND_ATTACH_LABEL[plan.contextScope] || '不附带内容'
+        const subText =
+          plan.mode === 'none'
+            ? `仅回答 · ${attach}`
+            : `${COMMAND_MODE_LABEL[plan.mode] || '写回'} · ${attach}`
         const row = el('li', { className: 'ai-cmd-row', dataset: { aiCommand: command.id } })
         const button = el('button', {
           type: 'button',
@@ -692,12 +723,12 @@ export function initAiPanel(deps = {}) {
           title: availability.ok ? scopeTitle(command) : availability.reason,
         })
         button.append(
-          el('span', { className: 'ai-pop-icon', html: icons[COMMAND_ICON[command.scope]] || icons.ai }),
+          el('span', { className: 'ai-pop-icon', html: icons[COMMAND_ICON[plan.contextScope]] || icons.ai }),
           el('span', { className: 'ai-pop-text' }, [
             el('span', { className: 'ai-pop-title', text: command.label }),
             el('span', {
               className: 'ai-pop-sub',
-              text: availability.ok ? `${COMMAND_SCOPE_HINT[command.scope]} · ${COMMAND_APPLY_LABEL[command.apply]}` : availability.reason,
+              text: availability.ok ? subText : availability.reason,
             }),
           ])
         )
@@ -1348,10 +1379,12 @@ export function initAiPanel(deps = {}) {
    * 2. 指令要求只带选区（selectionOnly）但 chip 为空 → 用当前实时选区兜底
    * 3. 「当前文档」开关打开或指令要求带文档 → 带整篇
    * 不再隐式附带实时选区：选区必须经 chip 显式加入，用户在发送前能看到并移除。
+   * noContext（指令 contextScope=none 的写回请求）：一律不附带任何内容，不回落到 chip / 开关。
    */
-  function buildSendContext({ forceContext = false, selectionOnly = false, context: presetContext = null } = {}) {
+  function buildSendContext({ forceContext = false, selectionOnly = false, context: presetContext = null, noContext = false } = {}) {
     // 失败重试：直接复用上次的上下文，不再从 chip / 实时选区重新推导
     if (presetContext && typeof presetContext.content === 'string') return presetContext
+    if (noContext) return undefined
     const doc = docContext()
     const settings = currentSettings()
     const chip = selectionChip
@@ -1582,6 +1615,7 @@ export function initAiPanel(deps = {}) {
       text: content,
       forceContext: Boolean(options.forceContext),
       selectionOnly: Boolean(options.selectionOnly),
+      noContext: Boolean(options.noContext),
       commandId: request.commandId,
       applyMode,
       selectionTarget: request.selectionTarget,
@@ -1698,12 +1732,13 @@ export function initAiPanel(deps = {}) {
       const settle = finished.settle
       finished.settle = null
       try {
-        settle({
-          ok: message.status === 'done' || message.status === 'incomplete',
-          text: message.content || '',
-          status: message.status,
-          error: message.error ? { message: message.error.message, code: message.error.code } : undefined,
-        })
+        // 仅 done 算可写回的成功：incomplete（回答被截断）不写回，Agent 走失败提示
+        settle(
+          buildEditSettlement(message.status, {
+            text: message.content || '',
+            error: message.error ? { message: message.error.message, code: message.error.code } : null,
+          })
+        )
       } catch (error) {
         console.warn('[MoDex] AI 编辑回调失败', error)
       }
@@ -1713,25 +1748,36 @@ export function initAiPanel(deps = {}) {
   /**
    * Agent 路径的请求：发一条消息并等待完整回答（不经会话 UI 的操作按钮）。
    * 回答仍会出现在面板里（用户能看到 AI 说了什么），但写回由审阅态接管。
+   * 上下文按 contextScope 构造：document → 强制附带整篇（forceContext）；selection → 只附带选区
+   * （selectionOnly）；none → 不带任何上下文（noContext，不回落到引用 chip / 「当前文档」开关）。
    * @returns {Promise<{ ok: boolean, text: string, error?: { message: string } }>}
    */
-  function requestEditText({ instruction, scope, text, path, redoOf }) {
+  function requestEditText({ instruction, contextScope, text, contextText, path, target }) {
     const doc = docContext()
+    const scope = CONTEXT_SCOPES.includes(contextScope) ? contextScope : 'selection'
     // 上下文标签：全文用真实文件名；选区注明「选中内容 · 文件名」，与普通对话的约定一致
-    const fileName =
-      scope === 'document'
-        ? doc.fileName || '当前文档'
-        : doc.fileName
-          ? `选中内容 · ${doc.fileName}`
-          : '选中内容'
+    let context
+    if (scope === 'document') {
+      context = {
+        fileName: doc.fileName || '当前文档',
+        content: String(contextText ?? text ?? doc.content ?? ''),
+        kind: 'document',
+      }
+    } else if (scope === 'selection') {
+      context = {
+        fileName: doc.fileName ? `选中内容 · ${doc.fileName}` : '选中内容',
+        content: String(contextText ?? text ?? ''),
+        kind: 'selection',
+      }
+    }
     return new Promise((resolve) => {
       const pending = { settle: resolve }
-      const selection = deps.getSelection?.() || { start: 0, end: 0 }
       void sendMessage(instruction, {
-        context: { fileName, content: text, kind: scope },
+        context,
+        noContext: scope === 'none',
         selectionOnly: scope === 'selection',
         forceContext: scope === 'document',
-        selectionTarget: scope === 'selection' ? { start: selection.start, end: selection.end, text, path } : { path },
+        selectionTarget: target || { path: path || null },
         applyMode: 'none',
         // 挂到 request 上的回调：finishRequest 时触发
         _settle: pending,
@@ -1824,6 +1870,7 @@ export function initAiPanel(deps = {}) {
       appendUser: false,
       forceContext: request.forceContext,
       selectionOnly: request.selectionOnly,
+      noContext: request.noContext,
       commandId: request.commandId,
       applyMode: request.applyMode,
       selectionTarget: request.selectionTarget,

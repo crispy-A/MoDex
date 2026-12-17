@@ -58,6 +58,10 @@ function sseText(deltas, { usage = { input_tokens: 12, output_tokens: 34 }, mode
   return lines.join('')
 }
 
+function deltaEvent(delta) {
+  return `event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta })}\n\n`
+}
+
 function sseResponse(text) {
   const encoder = new TextEncoder()
   return new Response(
@@ -255,6 +259,9 @@ test('ai-service：会话保存/读取/删除', async (t) => {
   }
   const saved = await service.saveSession(null, { session })
   assert.equal(saved.ok, true)
+  assert.equal(saved.session.id, 's_roundtrip')
+  assert.equal(saved.session.title, '会话标题')
+  assert.equal(saved.session.messageCount, 1)
   const list = await service.listSessions()
   assert.equal(list.sessions.length, 1)
   assert.equal(list.sessions[0].id, 's_roundtrip')
@@ -283,4 +290,131 @@ test('ai-service：首字节超时映射 TIMEOUT', async (t) => {
   assert.ok(failed)
   assert.equal(failed.error.code, 'TIMEOUT')
   assert.equal(failed.error.retryable, true)
+})
+
+test('ai-service：流提前 EOF（无终态事件）→ 发 failed 事件，已收到的增量仍保留', async (t) => {
+  const fetchImpl = async () =>
+    sseResponse(
+      [
+        'event: response.created\ndata: {"type":"response.created"}\n\n',
+        deltaEvent('前半段'),
+        deltaEvent('，还没写完'),
+        // 连接在此关闭：没有 response.completed / incomplete / failed
+      ].join('')
+    )
+  const { service, events } = await makeService(t, fetchImpl)
+  await service.setKey(null, { key: 'sk-test-1234567890' })
+  const result = await service.send(null, {
+    requestId: 'eof1',
+    model: 'deepseek-flash',
+    messages: [{ role: 'user', content: '写一段长文' }],
+  })
+  assert.equal(result.ok, true)
+  const failed = await waitForEvent(events, (item) => item.payload.requestId === 'eof1' && item.payload.type === 'failed')
+  assert.ok(failed, '应收到 failed 事件')
+  assert.equal(failed.error.code, 'NETWORK')
+  assert.equal(failed.error.message, '连接提前结束，回答可能不完整，请重试')
+  assert.equal(failed.error.retryable, true)
+  const deltas = events
+    .filter((item) => item.payload.requestId === 'eof1' && item.payload.type === 'text_delta')
+    .map((item) => item.payload.delta)
+  assert.deepEqual(deltas, ['前半段', '，还没写完'])
+  assert.ok(
+    !events.some((item) => item.payload.requestId === 'eof1' && item.payload.type === 'completed'),
+    '提前 EOF 不得发 completed'
+  )
+})
+
+test('ai-service：上游 incomplete → 发 incomplete 事件（含 reason / usage），不发 completed', async (t) => {
+  const fetchImpl = async () =>
+    sseResponse(
+      [
+        deltaEvent('半截回答'),
+        `event: response.incomplete\ndata: ${JSON.stringify({
+          type: 'response.incomplete',
+          response: {
+            usage: { input_tokens: 5, output_tokens: 100, total_tokens: 105 },
+            incomplete_details: { reason: 'max_output_tokens' },
+          },
+        })}\n\n`,
+      ].join('')
+    )
+  const { service, events } = await makeService(t, fetchImpl)
+  await service.setKey(null, { key: 'sk-test-1234567890' })
+  const result = await service.send(null, {
+    requestId: 'inc1',
+    model: 'deepseek-flash',
+    messages: [{ role: 'user', content: '写超长文' }],
+  })
+  assert.equal(result.ok, true)
+  const incomplete = await waitForEvent(events, (item) => item.payload.requestId === 'inc1' && item.payload.type === 'incomplete')
+  assert.ok(incomplete, '应收到 incomplete 事件')
+  assert.equal(incomplete.reason, 'max_output_tokens')
+  assert.deepEqual(incomplete.usage, { input: 5, output: 100, total: 105 })
+  assert.ok(!events.some((item) => item.payload.requestId === 'inc1' && item.payload.type === 'completed'))
+})
+
+test('ai-service：并发 send 在凭据读取前同步占位——仅一个成功，另一个 BUSY', async (t) => {
+  let fetchCount = 0
+  const fetchImpl = async () => {
+    fetchCount += 1
+    return sseResponse(sseText(['并发回答']))
+  }
+  const { service, events } = await makeService(t, fetchImpl)
+  await service.setKey(null, { key: 'sk-test-1234567890' })
+  // 关键：不 await 第一个 send，紧接同步发起第二个。
+  // 旧实现在 await credentials.getKey() 之后才置 active，两个请求都会通过 BUSY 检查并都打到上游。
+  const first = service.send(null, { requestId: 'race1', model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] })
+  const second = service.send(null, { requestId: 'race2', model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] })
+  const [r1, r2] = await Promise.all([first, second])
+  assert.equal(r1.ok, true)
+  assert.equal(r2.ok, false)
+  assert.equal(r2.error.code, 'BUSY')
+  assert.equal(fetchCount, 1, '只应发出一次上游请求')
+  const completed = await waitForEvent(events, (item) => item.payload.requestId === 'race1' && item.payload.type === 'completed')
+  assert.ok(completed)
+  // 第一个请求结束后占位被释放：后续请求恢复可用
+  const third = await service.send(null, { requestId: 'race3', model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] })
+  assert.equal(third.ok, true)
+  const thirdDone = await waitForEvent(events, (item) => item.payload.requestId === 'race3' && item.payload.type === 'completed')
+  assert.ok(thirdDone)
+  assert.equal(fetchCount, 2)
+})
+
+test('ai-service：NO_KEY 与请求构造异常都会清理占位，后续请求可继续', async (t) => {
+  let failSettings = false
+  const settings = { ...DEFAULT_SETTINGS }
+  const store = {
+    getSettings: () => {
+      if (failSettings) throw new Error('settings boom')
+      return { ...settings }
+    },
+    updateSettings: (patch) => Object.assign(settings, patch),
+  }
+  const fetchImpl = async () => sseResponse(sseText(['ok']))
+  const { service, events } = await makeService(t, fetchImpl, { store })
+  const payload = (requestId) => ({
+    requestId,
+    model: 'deepseek-flash',
+    messages: [{ role: 'user', content: 'hi' }],
+  })
+
+  // 无 Key：返回 NO_KEY 且清理占位 → 配置 Key 后立即可用
+  const noKey = await service.send(null, payload('nk1'))
+  assert.equal(noKey.ok, false)
+  assert.equal(noKey.error.code, 'NO_KEY')
+  await service.setKey(null, { key: 'sk-test-1234567890' })
+
+  // 读取设置抛异常：明确失败并释放占位（否则后续请求会一直 BUSY）
+  failSettings = true
+  const boom = await service.send(null, payload('boom1'))
+  assert.equal(boom.ok, false)
+  assert.equal(boom.error.code, 'UNKNOWN')
+  failSettings = false
+
+  // 占位已释放：后续请求恢复可用
+  const okResult = await service.send(null, payload('ok1'))
+  assert.equal(okResult.ok, true)
+  const completed = await waitForEvent(events, (item) => item.payload.requestId === 'ok1' && item.payload.type === 'completed')
+  assert.ok(completed)
 })

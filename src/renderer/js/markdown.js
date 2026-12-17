@@ -120,3 +120,23 @@ export function renderMarkdown(source) {
   const md = getMarkdownIt()
   return md.render(String(source ?? ''))
 }
+
+/**
+ * 解析 Markdown 为 token 流（实时渲染按块切分 / 分块渲染使用）。
+ * 返回的 env 必须随 token 一起传给 renderMarkdownTokens，否则引用式链接定义会丢失。
+ */
+export function parseMarkdown(source) {
+  const md = getMarkdownIt()
+  const env = {}
+  const tokens = md.parse(String(source ?? ''), env)
+  return { tokens, env }
+}
+
+/**
+ * 用同一 markdown-it 实例与全文档 env 渲染一段 token 切片。
+ * 只用于 markdown-it 解析产生的 token，不接受外部 HTML 拼接。
+ */
+export function renderMarkdownTokens(tokens, env) {
+  const md = getMarkdownIt()
+  return md.renderer.render(Array.isArray(tokens) ? tokens : [], md.options, env || {})
+}
