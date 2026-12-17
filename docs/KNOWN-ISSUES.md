@@ -34,7 +34,7 @@
 | 文档 | README/CONTRACTS/AI-PANEL-SPEC/RENDERER-SPEC/SAVE-SPEC/AUTOSAVE-SPEC/SETTINGS-PROPOSAL/MULTI-FOLDER-SPEC/APP-MENUBAR-SPEC/QA-REPORT 口径对齐；截图 29/28 口径；`.acl-recovery/` 忽略；本文件 | `git log` / 本文件 |
 | 截图同步与校验 | 28 张现行 E2E 截图同步到 `docs/screenshots/`（保留历史 `24-ai-settings.png`），逐一核对 SHA256 并写入 `docs/screenshots/SHA256SUMS.txt`；新增 `npm run screenshots:sync` / `screenshots:check` 与发版 checklist 步骤；修复 KI-DOC-01 | `scripts/sync-screenshots.mjs`、`docs/screenshots/SHA256SUMS.txt`、README「截图口径」 |
 | v1.3.0 发布资产 | 版本 1.2.0 → 1.3.0；重建便携版（331.7 MB / 134 文件）、安装包（94.8 MB）、zip（132.1 MB）与 `.sha256`；便携版与已安装 exe 两阶段 smoke 均 239/239 + 阶段二；静默安装/卸载复验（安装后 335.9 MB / 136 文件）；更新 README / INSTALLER / RELEASE NOTES；修复 KI-REL-01 | `docs/INSTALLER.md`、`docs/RELEASE-NOTES-v1.3.0.md`、release 资产哈希 |
-| v1.3.0 推送与发布 | main / release/v1.3.0 / tag v1.3.0 指向发布提交 `8272940`；CI run `50085092719` success；GitHub Release v1.3.0 创建并上传 4 个资产，逐项核对 state / size / digest；修复 KI-REL-02 | GitHub Release v1.3.0、CI run、`PROJECT-INFO.local.md` §12 |
+| v1.3.0 推送与发布 | `release/v1.3.0` 与 tag `v1.3.0` 指向发布提交 `8272940`（`main` 后续为发布归档文档提交）；发布提交 CI run `50085092719` success、归档文档 CI run `50087313953` success；GitHub Release v1.3.0 创建并上传 4 个资产，逐项核对 state / size / digest；修复 KI-REL-02 | GitHub Release v1.3.0、CI runs、`PROJECT-INFO.local.md` §12 |
 
 ## 2. 发版前待办（P1）
 
