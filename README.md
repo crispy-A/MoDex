@@ -166,17 +166,17 @@ npm run installer
 - 升级使用固定 AppId 覆盖安装；**卸载保留** `%APPDATA%\MoDex`（设置、AI 会话与加密后的 API Key），重装自动恢复；
 - 安装包未签名，首次运行 SmartScreen 可能提示「未知发布者」；桌面/开始菜单图标为 MoDex Logo；详细说明、构建参数与验证记录见
   [docs/INSTALLER.md](docs/INSTALLER.md)。
-- **v1.2.0 发布时**已用「安装 → 已安装 exe 跑完整两阶段 smoke（196/196 + 阶段二）→ 静默卸载」验证清理干净；本轮（2026-12-16 工作树）修复后**未重新打包 / 重装**，源码两阶段 smoke 为 **237/237 + 阶段二**（安装包验证记录仍见 `docs/INSTALLER.md` 的 v1.2.0 历史记录）。
+- **v1.2.0 发布时**已用「安装 → 已安装 exe 跑完整两阶段 smoke（196/196 + 阶段二）→ 静默卸载」验证清理干净；本轮（2026-12-17 本地提交，含预览选区源码映射修复；未推送）修复后**未重新打包 / 重装**，源码两阶段 smoke 为 **239/239 + 阶段二**（安装包验证记录仍见 `docs/INSTALLER.md` 的 v1.2.0 历史记录）。
 - 安装包与便携版通过 **GitHub Releases** 分发（含 `.sha256` 校验）；仓库只保留源码与构建脚本，二进制不入库。
 
 ## 测试与验收
 
 ```powershell
-npm test                                   # 单元测试：文件系统 / 保存服务 / 状态 / AI 指令 / 协议与预算 / 审阅态纯函数（ai-commands、ai-responses、ai-service、ai-store、diff、session-snapshot、qa-ai-contract）/ 设置页（qa-settings-page）/ 快捷键（shortcuts、settings-shortcuts）/ 设置备份（settings-backup）/ 实时渲染（live-blocks、live-proxy、live-mode-contract）/ 主进程与渲染修复（main-hardening、qa-main-security、qa-render-fixes、qa-render-helpers、qa-editor）/ 安全回归 / 契约一致性（277 项）
-npm run check                              # 语法门禁：src / scripts / tests 下全部 JS/MJS 可解析（83 个文件）
+npm test                                   # 单元测试：文件系统 / 保存服务 / 状态 / AI 指令 / 协议与预算 / 审阅态纯函数（ai-commands、ai-responses、ai-service、ai-store、diff、session-snapshot、qa-ai-contract）/ 设置页（qa-settings-page）/ 快捷键（shortcuts、settings-shortcuts）/ 设置备份（settings-backup）/ 实时渲染（live-blocks、live-proxy、live-mode-contract）/ 预览源码映射（preview-source-map）/ 主进程与渲染修复（main-hardening、qa-main-security、qa-render-fixes、qa-render-helpers、qa-editor）/ 安全回归 / 契约一致性（283 项）
+npm run check                              # 语法门禁：src / scripts / tests 下全部 JS/MJS 可解析（85 个文件）
 npm run build:live                         # 重新生成实时渲染编辑器 CM6 离线 bundle（修改 src/renderer/live/ 后执行）
 npm run check:live                         # 校验已提交 bundle 与源码一致（CI 门禁）
-npm run smoke                              # 两阶段端到端验收：界面断言 237 项 + 关闭自动保存
+npm run smoke                              # 两阶段端到端验收：界面断言 239 项 + 关闭自动保存
 npm run smoke -- --app "release/MoDex-1.2.0-win32-x64/MoDex.exe"   # 验收打包产物
 ```
 
@@ -189,7 +189,7 @@ npm run smoke -- --app "release/MoDex-1.2.0-win32-x64/MoDex.exe"   # 验收打�
 2. 用隔离的 `--user-data` 启动应用，执行 `src/main/e2e.js` 中的端到端驱动；
 3. 验证初始化、文件树展开/点击打开、打开文档、Markdown 渲染（含 `app://file` 本地图片）、四种视图（含实时渲染）、深浅主题、
    全局快捷键、查找栏、编辑保存落地、右键菜单、侧栏 UI 新建文件、新建文件/文件夹、刷新、重命名、删除到回收站、
-   最小窗口布局、设置持久化、**AI 面板（本地 mock Responses 服务）**等 **237 项断言**（含多文件夹工作区、精简工具栏、
+   最小窗口布局、设置持久化、**AI 面板（本地 mock Responses 服务）**等 **239 项断言**（含多文件夹工作区、精简工具栏、
    单条导航栏与应用菜单、自动保存（切换 / 关闭 / **空闲 10 秒**）、7 套预览样式切换、AI 流式/停止/错误/历史/上下文、**外部修改自动重载与提示条**、
    **父目录改名后已打开文档的路径迁移**、**AI 指令与写回文档**：快捷卡片 / `/` 菜单 / 编辑器右键（不抢焦点）/ 自定义指令持久化 /
    **编辑区审阅态**（原位 diff / 保留 / 撤销 / 重新生成）、**粘贴图片**：拦截 → 落盘 `assets/` → 光标处插入相对引用 → 预览加载 → Ctrl+Z 撤销、
@@ -197,7 +197,7 @@ npm run smoke -- --app "release/MoDex-1.2.0-win32-x64/MoDex.exe"   # 验收打�
    900×600 面板不溢出 / 旧 AI 设置与指令弹窗退役；**P1/P2 专项**：启动偏好持久化、编辑器字体 / Tab 4 空格实际生效 / 自动换行、
    预览同步滚动与内容宽度、数据目录与最近记录、清空最近记录、快捷键录制（旧键失效 / 新键生效）与冲突拒绝、全部恢复默认、
    设置备份导出 / 导入）；
-   **本轮新增（2026-12-16）**：续写 append 审阅与 Ctrl+Z 撤销、incomplete / 提前 EOF / 空回复不写回（incomplete 随会话持久化）、长文 oversize 仅「直接替换」写回、应用菜单编辑命令保焦点、多行 Tab/Shift+Tab 与空列表项回车可撤销、设置页快捷键隔离与 `app:settings` 改绑放行、设置备份三态导入（保留 / 清空 / 覆盖）、`saveImage` 目录白名单 / base64 / 解码前 20MB 校验、原子替换 / 删除重建后当前文件监听仍有效、渲染进程崩溃后关窗 3s 内放行；**实时渲染模式**：Ctrl+4 / 设置页切换、实时模式隐藏三态切换、输入 `# 标题` 后 Enter 自动渲染 H1、Ctrl+Z 撤销、共享查找栏、AI 选区进入审阅态并恢复、切回分栏；
+   **本轮新增（2026-12-16 起）**：续写 append 审阅与 Ctrl+Z 撤销、incomplete / 提前 EOF / 空回复不写回（incomplete 随会话持久化）、长文 oversize 仅「直接替换」写回、应用菜单编辑命令保焦点、多行 Tab/Shift+Tab 与空列表项回车可撤销、设置页快捷键隔离与 `app:settings` 改绑放行、设置备份三态导入（保留 / 清空 / 覆盖）、`saveImage` 目录白名单 / base64 / 解码前 20MB 校验、原子替换 / 删除重建后当前文件监听仍有效、渲染进程崩溃后关窗 3s 内放行；**实时渲染模式**：Ctrl+4 / 设置页切换、实时模式隐藏三态切换、输入 `# 标题` 后 Enter 自动渲染 H1、Ctrl+Z 撤销、共享查找栏、AI 选区进入审阅态并恢复、切回分栏；**预览选区写回**：预览渲染 DOM→源码映射，保留 textarea 旧选区时预览选中「苟且」→ 润色仍替换到正确位置，自定义 selection+insert 按映射选区末尾写入并可撤销；
 4. 第二阶段的关闭验证：再启动一次应用，打开文件 → 编辑 → 触发窗口关闭，断言**无保存询问**、进程正常退出且内容落盘；
 5. 把截图（**28 张**）写入 `artifacts/e2e/screenshots/`（稳定副本在 `docs/screenshots/`；该目录另保留 1 张 v1.1 历史截图，见上文「截图口径」），结果写入 `artifacts/e2e/results.json`，
    两阶段全绿才返回 0。AI 部分通过 `--ai-base-url` 指向 `scripts/smoke.mjs` 启动的本地 mock 服务，不调用真实 API。
@@ -212,11 +212,11 @@ npm run smoke -- --app "release/MoDex-1.2.0-win32-x64/MoDex.exe"   # 验收打�
 P0=0、P1=0；P2 中的「外部修改覆盖」「IPC 来源校验」「CSP 补全」「图片响应 CSP」「第二实例打开」已修复，
 其余 P2 为不阻塞的后续建议。*（报告中的「轻墨」为更名前名称，即本产品 MoDex。）*
 **v1.1 起的增量**（AI 生成参数、回收站失败中止、并发打开令牌、主进程安全模块单测、AI 指令与写回、统一设置页、设置页 P1/P2 偏好与快捷键自定义等）不在该快照内。
-**2026-12-16 工作树修复批次**（未发版）进一步补齐：AI 写回语义重构（续写追加 / 整理为表格替换）、提前 EOF / 空回复 / incomplete 不写回且 incomplete 随会话持久化、长文 oversize 显式确认、BUSY 竞态；设置备份对裸 settings 保留现有指令、启动恢复状态一致、设置页快捷键隔离与 `app:settings` 改绑、菜单保焦点、多行缩进 / 空列表回车可撤销、保存期间外部变更重放；`saveImage` 目录白名单与 base64 严格校验、当前文件父目录监听、渲染崩溃关窗不挂死；以及文档漂移清理。
-当前单测为 **277 项**、`npm run check` **83 个文件**、`npm run check:live` 通过（bundle 284.8 KB）、源码两阶段 smoke **237/237 + 阶段二**（2026-12-16 工作树；未重打包 / 重装），以 `npm test` 与 git 历史为准。
+**2026-12-16 修复批次**（未发版）进一步补齐：AI 写回语义重构（续写追加 / 整理为表格替换）、提前 EOF / 空回复 / incomplete 不写回且 incomplete 随会话持久化、长文 oversize 显式确认、BUSY 竞态；设置备份对裸 settings 保留现有指令、启动恢复状态一致、设置页快捷键隔离与 `app:settings` 改绑、菜单保焦点、多行缩进 / 空列表回车可撤销、保存期间外部变更重放；`saveImage` 目录白名单与 base64 严格校验、当前文件父目录监听、渲染崩溃关窗不挂死；以及文档漂移清理。
+当前单测为 **283 项**、`npm run check` **85 个文件**、`npm run check:live` 通过（bundle 284.8 KB）、源码两阶段 smoke **239/239 + 阶段二**（2026-12-17 本地提交；未推送 / 未重打包 / 重装），以 `npm test` 与 git 历史为准。
 多文件夹、单条导航栏、自动保存、预览样式、AI 助手、微动效与安装包的验收见报告 §13/§14/§15/§16/§17/§18/§19；AI 实现契约见
 `docs/AI-PANEL-SPEC.md`，设计稿见 `docs/mockups/`；7 套预览样式的调研对比见 `docs/MARKDOWN-STYLE-GALLERY.md`。
-当前工作树未解决问题、技术债与发版前待办统一见 [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md)（2026-12-16 盘点）。
+当前未解决问题、技术债与发版前待办统一见 [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md)（2026-12-17 盘点）。
 
 ## 快捷键
 
@@ -273,7 +273,7 @@ MoDex/
 
 ## 已知限制
 
-> 下表是用户可见的产品边界；工程侧未解决问题、技术债、发版前待办与待决策事项统一记录在 **[docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md)**（2026-12-16 盘点，含证据行号与建议方向）。
+> 下表是用户可见的产品边界；工程侧未解决问题、技术债、发版前待办与待决策事项统一记录在 **[docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md)**（2026-12-17 盘点，含证据行号与建议方向）。
 
 - 单文档编辑（无多标签页），未做协同/云同步；
 - 查找不提供替换；暂不支持把文件拖入窗口**打开**（拖入图片会插入文档，但拖入 .md 不会打开；Electron 40 移除了 `File.path`，需改用 `webUtils.getPathForFile`）；
@@ -286,6 +286,7 @@ MoDex/
 - 实时渲染模式当前为**块级**实时渲染：光标 / 选区所在的块（含多行列表、表格、引用）整体显示 Markdown 源码，离开块后渲染；块内行级隐藏标记、表格单元格直接编辑等细化交互尚未实现。点击已渲染块会回到源码编辑；查找与复制均基于源码文本。实时模式下隐藏编辑/分栏/预览三态切换（设计如此），可通过设置页默认视图、视图菜单或 `Ctrl+1/2/3/4` 切换；长文档上每次输入都会同步重新解析块，性能基线待补充；
 - AI 助手为可选功能：v1 仅 DeepSeek 两个模型；不做图片/附件、联网搜索、会话导出（后续版本）；
 - AI 写回文档是**单次文本写入**：diff 按**行**对比（不做字符级 / 多文件 patch）；任一侧超过 5000 行时不逐块对比，进入审阅层「文档过长」显式确认（直接替换 / 撤销 / 重新生成），只有点「直接替换」才写回，可 Ctrl+Z 撤销；回答被截断（`incomplete`）或连接提前结束（`NETWORK`）时不写回并提示重试，截断状态随会话持久化；本期为「约定式 Agent」（单轮请求 + diff 推导），工具调用多轮回路预留接口未实现；
+- 预览区选中文字执行 AI 写回时，先通过 `preview-source-map.js` 把渲染选区映射回 Markdown 源码（覆盖行内格式、链接、软换行、列表 / 表格、任务列表、代码块等）；HTML 实体 / 反斜杠转义等源码与渲染文本非等长的片段、或仅覆盖图片 / 分隔线的选区无法可靠定位，此时替换与带选区插入会在切换视图前明确拒绝，不会复用旧 textarea 选区；
 - 长文整篇写回（含 oversize「直接替换」）仍走 `execCommand('insertText')` 以保留原生撤销栈：Chromium 在 5000 行级文本上可能阻塞数秒至十余秒（实测约 18–21s）；后续可评估改 `setRangeText` + 应用级撤销栈，当前以审阅确认避免误覆盖；
 - 设置页快捷键仅可自定义**应用级动作**（17 项），编辑器内置键位（Ctrl+Z / Y / X / C / V / A / B / I / K、Ctrl+`、Tab、Enter 等）为保留键、不可覆盖；设置备份只含可移植偏好（外观 / 编辑器 / 预览 / AI 生成参数 / 快捷键 / 自定义指令），**不含 API Key、会话、最近列表与已打开文件夹**；
 - 界面语言目前仅**简体中文**，多语言 / 英文界面需要全量 i18n，单独立项；**不提供自动更新 / 检查更新**（依赖代码签名与更新服务器，当前仍通过 GitHub Releases 手动更新）；
@@ -300,6 +301,13 @@ MoDex/
 - 应用图标以 `assets/logo/modex-logo.svg` 为单一矢量源：`npm run icons` 用 sharp 生成多尺寸 ICO/PNG，`npm run package` 用 rcedit 把图标与产品版本信息写入 `MoDex.exe`；安装包/快捷方式使用该 exe 图标。
 - 端到端验收通过 CDP `Page.captureScreenshot` 截图（能包含右键菜单等浮层），失败时回退 `webContents.capturePage`。
 - 更名说明：应用原名为「轻墨 / QingMo」，本版本更名为 **MoDex**；用户数据目录随产品名变为 `%APPDATA%\MoDex`。
+
+## 提交与推送约定
+
+- **每轮修改功能或修复 bug，完成实现并通过相关验证后自动在本地当前分支提交**，无需再次询问。
+- **推送只在用户明确说明时执行**；未明确说明时只做本地提交，不执行 `git push`（也不创建或推送 tag、release 分支与远端 release）。
+- 提交前核对 `git status` 与 `git diff --cached`：只纳入本轮相关源码、测试与文档；不提交 `2026-12-01.md`、`未命名.md`、`release/`、`artifacts/`、`.acl-recovery/` 等本地/产物文件；`PROJECT-INFO.local.md` 永久本地，不提交。
+- 提交信息沿用 `feat:` / `fix:` / `docs:` 等前缀；修复 `docs/KNOWN-ISSUES.md` 条目时引用编号（如 `KI-AI-02`）。完整执行约定见 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 

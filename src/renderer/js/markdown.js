@@ -35,6 +35,16 @@ function highlightFence(code, lang) {
   )
 }
 
+/** 预览源码映射：token.meta.srcStart/srcEnd → data-src-start/end（仅注入了映射的 token 输出） */
+function sourceMetaAttrs(token) {
+  const meta = token && token.meta
+  if (!meta) return ''
+  const start = meta.srcStart
+  const end = meta.srcEnd
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start) return ''
+  return ` data-src-start="${start}" data-src-end="${end}"`
+}
+
 /** 任务列表插件：把列表项开头的 [ ] / [x] 替换成复选框 */
 function taskListPlugin(md) {
   md.core.ruler.after('inline', 'qm-task-list', (state) => {
@@ -112,6 +122,27 @@ export function getMarkdownIt() {
   })
   mdInstance.use(taskListPlugin)
   mdInstance.use(headingIdPlugin)
+  // 预览渲染可携带源码偏移：只有 preview-source-map 注入 token.meta 的 token 才包 span；
+  // AI 回答 / 实时编辑器 Widget 使用同一实例，但没有 meta，输出保持原样。
+  const renderer = mdInstance.renderer
+  const baseText = renderer.rules.text
+  renderer.rules.text = function (tokens, idx, options, env, self) {
+    const token = tokens[idx]
+    const attrs = sourceMetaAttrs(token)
+    if (!attrs) {
+      return baseText ? baseText(tokens, idx, options, env, self) : escapeHtml(token.content)
+    }
+    return `<span class="md-src-text"${attrs}>${escapeHtml(token.content)}</span>`
+  }
+  const baseCodeInline = renderer.rules.code_inline
+  renderer.rules.code_inline = function (tokens, idx, options, env, self) {
+    const token = tokens[idx]
+    const attrs = sourceMetaAttrs(token)
+    if (!attrs) {
+      return baseCodeInline(tokens, idx, options, env, self)
+    }
+    return `<code${self.renderAttrs(token)}><span class="md-src-text"${attrs}>${escapeHtml(token.content)}</span></code>`
+  }
   return mdInstance
 }
 

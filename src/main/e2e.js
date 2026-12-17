@@ -2741,6 +2741,285 @@ async function runE2E({ win, cli, paths }) {
          return true`
       )
 
+      // 预览选区 → 源码映射 → 替换指令：先保留 textarea 旧选区作为干扰项，
+      // 预览中选中「苟且」后点润色，断言审阅目标与最终替换都落在「苟且」而非旧选区。
+      const previewReplaceFlow = await run(
+        'ai-preview-replace',
+        `const editor = document.getElementById('editor');
+         const before = editor.value;
+         const staleNeedle = '这是一份用于验收预览渲染的示例文档';
+         const staleStart = before.indexOf(staleNeedle);
+         if (staleStart < 0) return { found: false, reason: 'stale needle missing' };
+         editor.focus();
+         editor.setSelectionRange(staleStart, staleStart + staleNeedle.length);
+         editor.dispatchEvent(new Event('select', { bubbles: true }));
+         await window.__qm.setViewMode('preview');
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const pane = document.getElementById('preview-pane');
+         const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
+         let target = null;
+         while (walker.nextNode()) {
+           if (walker.currentNode.nodeValue && walker.currentNode.nodeValue.includes('生活不止眼前的苟且')) { target = walker.currentNode; break; }
+         }
+         if (!target) return { found: false, reason: 'preview text node missing' };
+         const needle = '苟且';
+         const at = target.nodeValue.indexOf(needle);
+         const range = document.createRange();
+         range.setStart(target, at);
+         range.setEnd(target, at + needle.length);
+         const selection = window.getSelection();
+         selection.removeAllRanges();
+         selection.addRange(range);
+         pane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const card = document.querySelector('#ai-command-list [data-ai-command="builtin:polish"]');
+         const cardDisabled = card ? card.disabled : null;
+         const cardTitle = card ? card.title : '';
+         if (!card || card.disabled) {
+           await window.__qm.setViewMode('split');
+           window.getSelection().removeAllRanges();
+           return { found: true, cardDisabled, cardTitle, aborted: true, staleStart, staleLength: staleNeedle.length };
+         }
+         card.click();
+         const startedAt = Date.now();
+         let ready = false;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 150));
+           const layerNow = document.getElementById('ai-review-layer');
+           if (layerNow && layerNow.querySelector('[data-review-action="keep"]')) { ready = true; break; }
+           if (layerNow && layerNow.querySelector('[data-review-action="discard"]') && !layerNow.querySelector('[data-review-action="keep"]')) break;
+         }
+         const layer = document.getElementById('ai-review-layer');
+         const layerVisible = !!layer && !layer.hidden;
+         const viewAfterCommand = document.getElementById('app').dataset.view;
+         const hunks = layer ? [...layer.querySelectorAll('[data-review-hunk]')] : [];
+         const removeLine = layer ? ((layer.querySelector('.ai-review-line.is-remove .ai-review-text') || {}).textContent || '') : '';
+         const addLine = layer ? ((layer.querySelector('.ai-review-line.is-add .ai-review-text') || {}).textContent || '') : '';
+         const scopeLabel = layer ? ((layer.querySelector('.ai-review-scope') || {}).textContent || '') : '';
+         const keepBtn = layer ? layer.querySelector('[data-review-action="keep"]') : null;
+         if (!ready || !keepBtn) {
+           const discardBtn = layer ? layer.querySelector('[data-review-action="discard"]') : null;
+           if (discardBtn) discardBtn.click();
+           await new Promise((resolve) => setTimeout(resolve, 300));
+           await window.__qm.setViewMode('split');
+           window.getSelection().removeAllRanges();
+           return { found: true, ready, cardDisabled, cardTitle, layerVisible, viewAfterCommand, hunkCount: hunks.length, removeLine, addLine, scopeLabel, aborted: true };
+         }
+         keepBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 450));
+         const afterKeep = editor.value;
+         const start = before.indexOf(needle);
+         const reply = '路面的光被拉成细线，像一串没说完的话。';
+         const expectedAfter = before.slice(0, start) + reply + before.slice(start + needle.length);
+         const replacedAtCorrect = afterKeep === expectedAfter;
+         const staleKept = afterKeep.includes(staleNeedle);
+         const layerGone = !document.getElementById('ai-review-layer') || document.getElementById('ai-review-layer').hidden;
+         editor.focus();
+         document.execCommand('undo');
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         window.getSelection().removeAllRanges();
+         return {
+           found: true,
+           ready,
+           cardDisabled,
+           cardTitle,
+           staleStart,
+           staleLength: staleNeedle.length,
+           needleStart: start,
+           layerVisible,
+           viewAfterCommand,
+           hunkCount: hunks.length,
+           removeLine,
+           addLine,
+           scopeLabel,
+           targetMatched: /^苟且$/.test(removeLine || ''),
+           replacedAtCorrect,
+           staleKept,
+           layerGone,
+           undoWorked: editor.value === before,
+           dirtyAfterUndo: document.getElementById('app').dataset.dirty,
+         }`
+      )
+      const previewReplaceRequest = await readMockLastRequest()
+      assert(
+        '预览选区 + 润色：按 DOM→源码映射替换「苟且」，不复用 textarea 旧选区并落在正确位置',
+        previewReplaceFlow &&
+          previewReplaceFlow.found === true &&
+          previewReplaceFlow.aborted !== true &&
+          previewReplaceFlow.staleStart >= 0 &&
+          previewReplaceFlow.cardDisabled === false &&
+          previewReplaceFlow.ready === true &&
+          previewReplaceFlow.layerVisible === true &&
+          previewReplaceFlow.viewAfterCommand === 'split' &&
+          previewReplaceFlow.hunkCount === 1 &&
+          previewReplaceFlow.targetMatched === true &&
+          /路面的光被拉成细线/.test(previewReplaceFlow.addLine || '') &&
+          previewReplaceFlow.scopeLabel === '选中内容' &&
+          previewReplaceFlow.replacedAtCorrect === true &&
+          previewReplaceFlow.staleKept === true &&
+          previewReplaceFlow.layerGone === true &&
+          previewReplaceFlow.undoWorked === true &&
+          previewReplaceFlow.dirtyAfterUndo === 'false' &&
+          previewReplaceRequest &&
+          previewReplaceRequest.isCommand === true &&
+          previewReplaceRequest.hasContext === true &&
+          /^选中内容/.test(previewReplaceRequest.contextName || '') &&
+          previewReplaceRequest.contextChars === 2 &&
+          String(previewReplaceRequest.instructions || '').includes('苟且') &&
+          !String(previewReplaceRequest.instructions || '').includes('这是一份用于验收预览渲染的示例文档'),
+        previewReplaceFlow && {
+          found: previewReplaceFlow.found,
+          aborted: previewReplaceFlow.aborted,
+          cardDisabled: previewReplaceFlow.cardDisabled,
+          cardTitle: previewReplaceFlow.cardTitle,
+          viewAfterCommand: previewReplaceFlow.viewAfterCommand,
+          removeLine: previewReplaceFlow.removeLine,
+          addLine: previewReplaceFlow.addLine,
+          replacedAtCorrect: previewReplaceFlow.replacedAtCorrect,
+          undoWorked: previewReplaceFlow.undoWorked,
+        }
+      )
+
+      // 预览选区 + 非 replace 写回（自定义 selection + insert）：插入位置取映射后的选区 end，
+      // 而不是 textarea 旧选区；保留后把回答插到「苟且」之后，Ctrl+Z 恢复原文。
+      const previewInsertFlow = await run(
+        'ai-preview-insert',
+        `const editor = document.getElementById('editor');
+         const before = editor.value;
+         const formalOnly = [{ id: 'e2e-formal', label: '改成正式语气', prompt: '把下面的文字改成正式、简洁的商务语气，保留原意。', scope: 'selection', apply: 'replace' }];
+         const withInsert = formalOnly.concat([{ id: 'e2e-insert', label: '插入补写', prompt: '顺着所选内容补写一句。', scope: 'selection', apply: 'insert' }]);
+         const restoreCommands = async () => { await window.__qm.setAiCustomCommands(formalOnly); await new Promise((resolve) => setTimeout(resolve, 300)); };
+         await window.__qm.setAiCustomCommands(withInsert);
+         await window.__qm.setViewMode('split');
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         const staleNeedle = '这是一份用于验收预览渲染的示例文档';
+         const staleStart = before.indexOf(staleNeedle);
+         if (staleStart < 0) { await restoreCommands(); return { found: false, reason: 'stale needle missing' }; }
+         editor.focus();
+         editor.setSelectionRange(staleStart, staleStart + staleNeedle.length);
+         editor.dispatchEvent(new Event('select', { bubbles: true }));
+         await window.__qm.setViewMode('preview');
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const pane = document.getElementById('preview-pane');
+         const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
+         let target = null;
+         while (walker.nextNode()) {
+           if (walker.currentNode.nodeValue && walker.currentNode.nodeValue.includes('生活不止眼前的苟且')) { target = walker.currentNode; break; }
+         }
+         if (!target) { await restoreCommands(); await window.__qm.setViewMode('split'); return { found: false, reason: 'preview text node missing' }; }
+         const needle = '苟且';
+         const at = target.nodeValue.indexOf(needle);
+         const range = document.createRange();
+         range.setStart(target, at);
+         range.setEnd(target, at + needle.length);
+         const selection = window.getSelection();
+         selection.removeAllRanges();
+         selection.addRange(range);
+         pane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const card = document.querySelector('#ai-command-list [data-ai-command="e2e-insert"]');
+         const cardDisabled = card ? card.disabled : null;
+         const cardTitle = card ? card.title : '';
+         if (!card || card.disabled) {
+           await restoreCommands();
+           await window.__qm.setViewMode('split');
+           window.getSelection().removeAllRanges();
+           return { found: true, cardDisabled, cardTitle, aborted: true, staleStart, staleLength: staleNeedle.length };
+         }
+         card.click();
+         const startedAt = Date.now();
+         let ready = false;
+         while (Date.now() - startedAt < 15000) {
+           await new Promise((resolve) => setTimeout(resolve, 150));
+           const layerNow = document.getElementById('ai-review-layer');
+           if (layerNow && layerNow.querySelector('[data-review-action="keep"]')) { ready = true; break; }
+           if (layerNow && layerNow.querySelector('[data-review-action="discard"]') && !layerNow.querySelector('[data-review-action="keep"]')) break;
+         }
+         const layer = document.getElementById('ai-review-layer');
+         const layerVisible = !!layer && !layer.hidden;
+         const viewAfterCommand = document.getElementById('app').dataset.view;
+         const scopeLabel = layer ? ((layer.querySelector('.ai-review-scope') || {}).textContent || '') : '';
+         const addTexts = layer ? [...layer.querySelectorAll('.ai-review-line.is-add .ai-review-text')].map((node) => node.textContent || '') : [];
+         const keepBtn = layer ? layer.querySelector('[data-review-action="keep"]') : null;
+         if (!ready || !keepBtn) {
+           const discardBtn = layer ? layer.querySelector('[data-review-action="discard"]') : null;
+           if (discardBtn) discardBtn.click();
+           await new Promise((resolve) => setTimeout(resolve, 300));
+           await restoreCommands();
+           await window.__qm.setViewMode('split');
+           window.getSelection().removeAllRanges();
+           return { found: true, ready, cardDisabled, cardTitle, layerVisible, viewAfterCommand, scopeLabel, addTexts, aborted: true };
+         }
+         keepBtn.click();
+         await new Promise((resolve) => setTimeout(resolve, 450));
+         const afterKeep = editor.value;
+         const start = before.indexOf(needle);
+         const insertAt = start + needle.length;
+         const reply = '路面的光被拉成细线，像一串没说完的话。';
+         const expectedAfter = before.slice(0, insertAt) + reply + before.slice(insertAt);
+         const insertedAtCorrect = afterKeep === expectedAfter;
+         const layerGone = !document.getElementById('ai-review-layer') || document.getElementById('ai-review-layer').hidden;
+         editor.focus();
+         document.execCommand('undo');
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         const undoWorked = editor.value === before;
+         const dirtyAfterUndo = document.getElementById('app').dataset.dirty;
+         window.getSelection().removeAllRanges();
+         await restoreCommands();
+         return {
+           found: true,
+           ready,
+           cardDisabled,
+           cardTitle,
+           staleStart,
+           staleLength: staleNeedle.length,
+           layerVisible,
+           viewAfterCommand,
+           scopeLabel,
+           addTexts,
+           insertedAtCorrect,
+           layerGone,
+           undoWorked,
+           dirtyAfterUndo,
+         }`
+      )
+      const previewInsertRequest = await readMockLastRequest()
+      assert(
+        '预览选区 + 非 replace 写回（insert）：插入点取映射后的选区末尾，保留后内容正确且可撤销',
+        previewInsertFlow &&
+          previewInsertFlow.found === true &&
+          previewInsertFlow.aborted !== true &&
+          previewInsertFlow.cardDisabled === false &&
+          previewInsertFlow.ready === true &&
+          previewInsertFlow.layerVisible === true &&
+          previewInsertFlow.viewAfterCommand === 'split' &&
+          previewInsertFlow.scopeLabel === '插入到光标' &&
+          Array.isArray(previewInsertFlow.addTexts) &&
+          previewInsertFlow.addTexts.some((text) => text.includes('苟且路面的光被拉成细线')) &&
+          previewInsertFlow.insertedAtCorrect === true &&
+          previewInsertFlow.layerGone === true &&
+          previewInsertFlow.undoWorked === true &&
+          previewInsertFlow.dirtyAfterUndo === 'false' &&
+          previewInsertRequest &&
+          previewInsertRequest.isCommand === true &&
+          previewInsertRequest.hasContext === true &&
+          /^选中内容/.test(previewInsertRequest.contextName || '') &&
+          previewInsertRequest.contextChars === 2 &&
+          String(previewInsertRequest.instructions || '').includes('苟且') &&
+          !String(previewInsertRequest.instructions || '').includes('这是一份用于验收预览渲染的示例文档'),
+        previewInsertFlow && {
+          found: previewInsertFlow.found,
+          aborted: previewInsertFlow.aborted,
+          cardDisabled: previewInsertFlow.cardDisabled,
+          cardTitle: previewInsertFlow.cardTitle,
+          viewAfterCommand: previewInsertFlow.viewAfterCommand,
+          scopeLabel: previewInsertFlow.scopeLabel,
+          addTexts: previewInsertFlow.addTexts,
+          insertedAtCorrect: previewInsertFlow.insertedAtCorrect,
+          undoWorked: previewInsertFlow.undoWorked,
+        }
+      )
+
       // 编辑器右键菜单含 AI 指令项，可直接触发指令
       const editorContextMenu = await run(
         'ai-editor-context-menu',

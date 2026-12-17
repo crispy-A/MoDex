@@ -82,10 +82,14 @@ export function createAiAgent(deps = {}) {
     if (typeof deps.applyEdits !== 'function') return { ok: false, reason: '当前版本不支持写回文档' }
     const mode = EDIT_MODES.includes(intent.mode) ? intent.mode : 'replace'
     const contextScope = CONTEXT_SCOPES.includes(intent.contextScope) ? intent.contextScope : 'selection'
-    const doc = deps.getDocument?.() || { content: '', path: null }
-    const selection = deps.getSelection?.() || { start: null, end: null, text: '' }
+    // 调用方可在切换视图前传入文档 / 选区快照；优先级高于重新读取当前编辑器状态。
+    // 这样「预览模式先切分栏」不会在切换后才读 textarea 旧选区，重做也复用发起时的目标。
+    const doc = intent.document || deps.getDocument?.() || { content: '', path: null }
+    const selection = intent.selection || deps.getSelection?.() || { start: null, end: null, text: '' }
     const content = String(doc.content || '')
     const selectionText = String(selection.text || '')
+    const selectionStart = Number.isInteger(selection.start) ? selection.start : null
+    const selectionEnd = Number.isInteger(selection.end) ? selection.end : null
     const hasSelection = selectionText.trim().length > 0
     const hasDocument =
       typeof doc.hasDocument === 'boolean' ? doc.hasDocument : Boolean(doc.fileName || doc.path || content)
@@ -95,8 +99,8 @@ export function createAiAgent(deps = {}) {
         toast.show('请先在编辑器中选中要替换的文字', 'info')
         return { ok: false, reason: '请先在编辑器中选中要替换的文字' }
       }
-      // 预览区选区只有文本、没有 textarea 偏移：无法安全定位替换范围
-      if (!Number.isInteger(selection.start) || !Number.isInteger(selection.end)) {
+      // 选区必须带源码偏移；预览区选区经 preview-source-map 映射后也携带整数偏移
+      if (selectionStart === null || selectionEnd === null) {
         toast.show('当前选区不支持替换，请在编辑器中选中文字后再试', 'info')
         return { ok: false, reason: '当前选区不支持替换' }
       }
@@ -112,17 +116,17 @@ export function createAiAgent(deps = {}) {
     const original = mode === 'replace' ? selectionText : content
     const target =
       mode === 'replace'
-        ? { start: selection.start, end: selection.end, text: selectionText, path: doc.path || null }
+        ? { start: selectionStart, end: selectionEnd, text: selectionText, path: doc.path || null }
         : { path: doc.path || null }
     // 插入位置：有选区时插到选区末尾；否则光标位置；预览区选区没有偏移时兜底到文末
-    const caret = Number.isInteger(selection.end)
-      ? selection.end
-      : Number.isInteger(selection.start)
-        ? selection.start
+    const caret = selectionEnd !== null
+      ? selectionEnd
+      : selectionStart !== null
+        ? selectionStart
         : content.length
     let position = null
     if (mode === 'insert') {
-      position = hasSelection && Number.isInteger(selection.end) ? selection.end : caret
+      position = hasSelection && selectionEnd !== null ? selectionEnd : caret
     }
     // 随请求附带的上下文（由 contextScope 决定，与原文/去向解耦）：
     // document→整篇；selection→选区；none→不带
@@ -143,6 +147,20 @@ export function createAiAgent(deps = {}) {
       selected: new Set(),
       status: 'loading',
       warning: '',
+      // 重做时复用发起那一刻的文档 / 选区快照，不跟随视图切换后的旧 textarea 选区
+      snapshot: {
+        document: {
+          content,
+          path: doc.path || null,
+          fileName: doc.fileName || '',
+          hasDocument,
+        },
+        selection: {
+          start: selectionStart,
+          end: selectionEnd,
+          text: selectionText,
+        },
+      },
     }
     render()
     intent.onStart?.()
@@ -260,8 +278,15 @@ export function createAiAgent(deps = {}) {
   /** 重做：同一指令 + 同一去向 / 上下文作用域再请求一次 */
   function redo() {
     if (!review) return
-    const { instruction, mode, contextScope, original } = review
-    void edit({ instruction, mode, contextScope, redoOf: original })
+    const { instruction, mode, contextScope, original, snapshot } = review
+    void edit({
+      instruction,
+      mode,
+      contextScope,
+      redoOf: original,
+      document: snapshot?.document,
+      selection: snapshot?.selection,
+    })
   }
 
   function toggleHunk(index) {

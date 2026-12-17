@@ -5,8 +5,14 @@
  */
 
 import { $, el, clamp, isAbsolutePath } from './util.js'
-import { renderMarkdown } from './markdown.js'
+import { parseMarkdown, renderMarkdownTokens } from './markdown.js'
 import { processMarkdownImages, resolveLocalPath } from './markdown-images.js'
+import { buildLiveBlocks } from '../live/blocks.js'
+import {
+  annotatePreviewCodeBlocks,
+  annotatePreviewTokens,
+  resolvePreviewSelection,
+} from './preview-source-map.js'
 
 /** 安全解码 URI（失败时返回原值） */
 function decodeSafe(text) {
@@ -143,18 +149,37 @@ export function initPreview(ctx = {}) {
       showPlaceholder()
       return
     }
-    let html = ''
     try {
-      html = renderMarkdown(source)
+      const parsed = parseMarkdown(source)
+      const blocks = buildLiveBlocks(source, parsed.tokens)
+      annotatePreviewTokens(source, parsed.tokens, blocks)
+      const fragment = document.createDocumentFragment()
+      for (const block of blocks) {
+        const html = renderMarkdownTokens(block.tokens, parsed.env)
+        const template = document.createElement('template')
+        template.innerHTML = html
+        for (const root of Array.from(template.content.children)) {
+          root.setAttribute('data-src-start', String(block.from))
+          root.setAttribute('data-src-end', String(block.contentTo))
+        }
+        fragment.append(template.content)
+      }
+      // innerHTML 只接受 markdown-it 输出（html:false）
+      article.replaceChildren(fragment)
+      annotatePreviewCodeBlocks(article, source, parsed.tokens)
     } catch (error) {
       console.error('[MoDex] Markdown 渲染失败', error)
       showRenderError(error)
       return
     }
-    // innerHTML 只接受 markdown-it 输出（html:false）
-    article.innerHTML = html
     processMarkdownImages(article, { baseDir, api })
     applyScrollRatio(ratio, { silent: true })
+  }
+
+  /** 当前预览选区对应的源码范围（无法映射时返回 null） */
+  function getSelectionSource() {
+    if (!article.childElementCount) return null
+    return resolvePreviewSelection(article, lastSource ?? '')
   }
 
   article.addEventListener('click', onClick)
@@ -168,5 +193,6 @@ export function initPreview(ctx = {}) {
     render,
     getScrollRatio,
     setScrollRatio: (ratio) => applyScrollRatio(ratio, { silent: true }),
+    getSelectionSource,
   }
 }

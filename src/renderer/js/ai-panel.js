@@ -519,12 +519,35 @@ export function initAiPanel(deps = {}) {
     return { hasDocument: Boolean(fileName && typeof doc.content === 'string'), hasSelection: selectionText.trim().length > 0 }
   }
 
+  function hasSelectionOffsets(doc) {
+    return Number.isInteger(doc?.selectionStart) && Number.isInteger(doc?.selectionEnd)
+  }
+
+  /**
+   * replace 需要选区目标偏移；insert 有选区时按选区末尾定位（没有偏移会退化为文末）。
+   * 这两种写回模式必须拿到可定位选区，其余写回模式只使用文档内容。
+   */
+  function selectionOffsetsRequired(plan, doc) {
+    if (!plan || !doc) return false
+    const hasSelection = String(doc.selectionText || '').trim().length > 0
+    if (!hasSelection) return false
+    return plan.mode === 'replace' || plan.mode === 'insert'
+  }
+
   /** 当前状态下指令是否可用；不可用时带中文原因（禁用态 title / 右键菜单 hint） */
   function commandAvailabilityFor(command) {
     if (!command) return { ok: false, reason: '指令不存在' }
     if (!aiAvailable) return { ok: false, reason: 'AI 功能未就绪' }
     if (!hasKey) return { ok: false, reason: '配置 API Key 后可用' }
-    return commandAvailability(command, commandDocState())
+    const state = commandDocState()
+    const availability = commandAvailability(command, state)
+    if (!availability.ok) return availability
+    const plan = resolveEditPlan(command, state)
+    const doc = docContext()
+    if (selectionOffsetsRequired(plan, doc) && !hasSelectionOffsets(doc)) {
+      return { ok: false, reason: '当前预览选区无法定位到源码，请在编辑器中选中文字后再试' }
+    }
+    return availability
   }
 
   /** 内置指令 id → 旧版 data-quick-prompt 别名，保持 e2e 选择器兼容 */
@@ -650,10 +673,10 @@ export function initAiPanel(deps = {}) {
       showToast('请先处理当前修改（保留 / 撤销），或等待生成结束', 'info')
       return false
     }
-    if (mode !== 'open') setMode('open', { focus: false })
     const userText = buildCommandPrompt(command)
     const plan = resolveEditPlan(command, commandDocState())
     if (plan.mode === 'none') {
+      if (mode !== 'open') setMode('open', { focus: false })
       await sendMessage(userText, {
         commandId: command.id,
         applyMode: 'none',
@@ -662,16 +685,44 @@ export function initAiPanel(deps = {}) {
       })
       return true
     }
+    // 写回类：在切视图前快照文档与选区，避免「预览模式先切分栏」后改读旧 textarea 选区
+    const contextDoc = docContext()
+    const snapshot = createEditSnapshot(contextDoc)
+    if (selectionOffsetsRequired(plan, contextDoc) && !hasSelectionOffsets(contextDoc)) {
+      showToast('当前预览选区无法定位到源码，未执行操作；请在编辑器中选中文字后再试', 'info')
+      return false
+    }
+    if (mode !== 'open') setMode('open', { focus: false })
     // 写回类：进入审阅态。预览模式先切回分栏，让用户看到编辑区里的 diff
-    if (docContext().selectionFrom === 'preview' || currentSettings().aiPanelMode === 'open') {
+    if (contextDoc.selectionFrom === 'preview' || currentSettings().aiPanelMode === 'open') {
       deps.onRequestEditView?.()
     }
     const result = await aiAgent.edit({
       instruction: userText,
       mode: plan.mode,
       contextScope: plan.contextScope,
+      document: snapshot.document,
+      selection: snapshot.selection,
     })
     return Boolean(result?.ok)
+  }
+
+  /** 生成与视图 / 后续选区变化解耦的 Agent 快照 */
+  function createEditSnapshot(doc = docContext()) {
+    const fileName = doc.fileName || (doc.path ? String(doc.path).split(/[\\/]/).pop() : '')
+    return {
+      document: {
+        content: String(doc.content || ''),
+        path: doc.path || null,
+        fileName,
+        hasDocument: Boolean(fileName && typeof doc.content === 'string'),
+      },
+      selection: {
+        start: Number.isInteger(doc.selectionStart) ? doc.selectionStart : null,
+        end: Number.isInteger(doc.selectionEnd) ? doc.selectionEnd : null,
+        text: String(doc.selectionText || ''),
+      },
+    }
   }
 
   /** 把当前选区记录为可校验的替换目标（发送时快照；回答回来时 app.js 会比对原文与文档） */

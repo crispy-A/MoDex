@@ -348,6 +348,7 @@ type MenuAction =
   - `mode=insert | append | document`：以整篇文档为原文，回答经 `appendDocument` / `insertDocument` 合成后，
     keep 调 `applyAiResult('document', text, { path })`。`app.js` 的 `applyAiResult` 契约不变
     （仍支持 `insert | append | replace | document`，审阅态只用 `replace` 与 `document`）。
+- 预览选区写回：`preview-source-map.js` 把预览 DOM 选区映射为 Markdown 源码 `{start,end,text}`；`runCommand` 在切回分栏前快照文档/选区并传给 `aiAgent.edit`，`redo` 复用快照。映射失败时 `replace` 与带选区 `insert` 禁用/执行前拒绝，不切视图、不发请求、不复用旧 textarea 选区。不新增 `window.api` 通道。
 - 空回答（剥壳后为空白）不进入审阅、不写回；`diffLines` 返回 `null`（任一侧 >5000 行）进入 `oversize` 状态，
   只有用户点「直接替换」才写回；`incomplete` / `cancelled` / `failed` 均不写回（`incomplete` 的 Agent 结算见上）。
 - 审阅态不新增 `window.api` 通道；它由既有 `ai:send` / `ai:event` 终态驱动。细节与 e2e 选择器见 `docs/AI-PANEL-SPEC.md` §3.12。

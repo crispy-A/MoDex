@@ -1,10 +1,10 @@
 # MoDex 已知问题与未解决事项（KNOWN-ISSUES）
 
-> **盘点日期**：2026-12-16
-> **代码基线**：`d1e7b4d`（v1.2.0）+ 2026-12-16 工作树修复批次 + 实时渲染模式（**未提交、未发版、未重新打包**）
-> **验证基线**：`npm test` 277/277；`npm run check` 83/83；`npm run check:live` 通过（bundle 284.8 KB）；`npm run smoke` 237/237 + 阶段二通过（28 张截图）；`git diff --check` 通过
+> **盘点日期**：2026-12-17
+> **代码基线**：`8ff48fb`（`feat: 新增实时渲染模式并合入本轮缺陷修复`）+ 2026-12-17 预览选区源码映射修复（**已本地提交、未推送、未发版、未重新打包**）
+> **验证基线**：`npm test` 283/283；`npm run check` 85/85；`npm run check:live` 通过（bundle 284.8 KB）；`npm run smoke` 239/239 + 阶段二通过（28 张截图）；`git diff --check` 通过
 > **定位**：README「已知限制」面向用户描述产品边界；`docs/QA-REPORT.md` 是 v1.0.0 历史审计快照；本文件是**工程侧未解决问题、技术债与后续改进项的唯一汇总**，用于排期、发版前检查与后续审计。
-> **行号说明**：证据中的 `文件:行号` 基于上述工作树；后续改动后可能漂移，请按函数名/关键字定位。
+> **行号说明**：证据中的 `文件:行号` 基于上述代码基线；后续改动后可能漂移，请按函数名/关键字定位。
 > **关联文档**：[README](../README.md)（已知限制）、[CONTRACTS](CONTRACTS.md)、[AI-PANEL-SPEC](AI-PANEL-SPEC.md)、[SAVE-SPEC](SAVE-SPEC.md)、[RENDERER-SPEC](RENDERER-SPEC.md)、[SETTINGS-PROPOSAL](SETTINGS-PROPOSAL.md)、[QA-REPORT](QA-REPORT.md)、`PROJECT-INFO.local.md`（本地，不提交）。
 
 ## 0. 约定
@@ -12,9 +12,10 @@
 - **优先级**：`P1` 发版前必须完成（交付/发布状态，非代码缺陷）；`P2` 下一轮优先修复（明显用户影响、数据风险或门禁风险）；`P3` 低概率/边角/技术债/设计取舍/待决策。
 - **状态**：未解决 / 部分解决 / 设计取舍 / 待决策 / 待验证。
 - **维护规则**：修复后用条目编号（如 `KI-AI-02`）在提交信息/发布说明中引用，并把条目移入 §1 或删除；每次发版前复核 P1/P2；新增已知限制时同步 README，新增未解决问题时更新本文件并注明证据行号。
+- **提交 / 推送约定**：每轮修改功能或修复 bug，完成并验证后自动在本地当前分支提交；**只有用户明确说明时才执行 `git push`**（含 tag / release 分支）。详见 [AGENTS.md](../AGENTS.md) 与 README「提交与推送约定」。
 - **本轮已修复项不重复列入下文**，见 §1；产品边界与已文档化限制见 §6。
 
-## 1. 本轮已修复（2026-12-16 工作树，未发版）
+## 1. 本轮已修复（2026-12-16 修复批次 + 2026-12-17 预览选区映射修复，已本地提交 / 未发版）
 
 | 域 | 修复内容 | 回归/文档 |
 | --- | --- | --- |
@@ -28,7 +29,8 @@
 | 外部变更 | 保存链期间事件暂存并在结束后重放（deleted 先 `pathInfo` 复核）；`selfWrittenHashes` 过滤自身写入；冲突解决时清理旧 pending | `qa-render-helpers`、`qa-render-fixes`、e2e 原子替换/删除重建 |
 | 主进程 | `saveImage` 先校验再 resolve、仅当前活动文档目录、base64 严格校验与解码前 20MB 上限；当前文件改父目录监听（同路径复用、epoch）；渲染崩溃后关窗直接放行；`sendToRenderer` 防御 | `fs-service`、`qa-main-security`、`main-hardening`、e2e 粘贴/监听/崩溃关窗 |
 | 实时渲染模式 | 新增第 4 种视图 `live`（CodeMirror 6 离线 bundle；块级实时渲染，源码唯一事实源；当前块源码、其余块 HTML Widget）；设置页 / 视图菜单 / `Ctrl+4` 切换；实时模式隐藏三态切换；接入共享查找栏、AI 选区与审阅、图片粘贴、撤销重做；7 套预览样式复用 | `tests/live-blocks.test.mjs`、`live-proxy`、`live-mode-contract`、`npm run check:live`、e2e 实时渲染专项（输入 `# 标题` 自动渲染 H1 / 查找 / AI 审阅 / 设置切换） |
-| 文档 | README/CONTRACTS/AI-PANEL-SPEC/RENDERER-SPEC/SAVE-SPEC/AUTOSAVE-SPEC/SETTINGS-PROPOSAL/MULTI-FOLDER-SPEC/APP-MENUBAR-SPEC/QA-REPORT 口径对齐；截图 29/28 口径；`.acl-recovery/` 忽略；本文件 | `git diff`（未提交） |
+| 预览选区 AI 写回 | 预览渲染按 token.map / 行内 token / 代码块行记录 DOM→源码偏移；预览选区换算为源码 `start/end` 与源码 slice；`runCommand` 切视图前快照文档/选区并传给 Agent，`redo` 复用快照；映射失败时 `replace` / 带选区 `insert` 禁用或在执行前拒绝；修复 KI-AI-02 | `tests/preview-source-map.test.mjs`、e2e「预览选区 + 润色替换到正确位置」「预览选区 + 自定义 insert 写回」、AI-PANEL-SPEC / RENDERER-SPEC |
+| 文档 | README/CONTRACTS/AI-PANEL-SPEC/RENDERER-SPEC/SAVE-SPEC/AUTOSAVE-SPEC/SETTINGS-PROPOSAL/MULTI-FOLDER-SPEC/APP-MENUBAR-SPEC/QA-REPORT 口径对齐；截图 29/28 口径；`.acl-recovery/` 忽略；本文件 | `git log` / 本文件 |
 
 ## 2. 发版前待办（P1）
 
@@ -36,9 +38,9 @@
   现象：`release/` 仍是 v1.2.0（12/14）产物；本轮未重新 `npm run package` / `npm run installer`，未跑 `npm run smoke -- --app <便携或已安装 exe>`，未做安装/卸载复验；`docs/INSTALLER.md:44`（安装后约 338.8 MB / 150 个文件）与 `:51`（196/196）未复测。README/PROJECT-INFO 已注明「未重打包/未重跑」，但直接复用旧资产会漏掉本轮修复。
   建议：发版前重打包 → 便携版与已安装 exe 各跑一次两阶段 smoke → 复测安装目录体积/文件数/哈希 → 更新 `docs/INSTALLER.md`、README 下载区、PROJECT-INFO §12。
 
-- **KI-REL-02｜本轮修复与实时渲染模式未提交、CI 未验证，新增文件未跟踪**（P1，未解决）
-  现象：HEAD 与 CI 记录仍是 `d1e7b4d`；当前工作树累积此前 42 文件修复与实时渲染模式的修改 / 新增文件，包括未跟踪的 `docs/KNOWN-ISSUES.md`、此前 3 个新测试、本轮 3 个新测试、`src/renderer/live/`、`src/renderer/vendor/live-editor.bundle.js`、`scripts/build-live.mjs` 等；若提交漏 `git add`，仓库/CI 会缺新测试或功能（当前单测 277）。`2026-12-01.md` 仍为本地残留（见 KI-ENG-03）。
-  建议：按功能分两批提交（此前修复批次；实时渲染模式批次），确保本轮新源码 / bundle / 测试 / 文档与 `scripts/build-live.mjs` 全部加入；不要误加 `2026-12-01.md` / `未命名.md` / `.acl-recovery/`；提交后推送并确认 CI 通过，更新 PROJECT-INFO 的 CI/提交记录。
+- **KI-REL-02｜预览选区映射修复已本地提交，待推送与 CI 验证**（P1，未解决）
+  现象：预览选区源码映射修复已按约定在本地提交（提交信息见 `git log`；当前单测 283）；尚未推送，远端与 CI 记录仍是 `d1e7b4d`（上一轮 `8ff48fb` 也尚未推送）。按约定推送只在用户明确说明时执行，因此 CI 尚未验证。`2026-12-01.md` 仍为本地残留（见 KI-ENG-03）。
+  建议：用户明确要求推送时执行 `git push`，确认 CI 通过后更新 PROJECT-INFO 的 CI/提交记录；不要误加 `2026-12-01.md` / `未命名.md` / `.acl-recovery/`。
 
 - **KI-DOC-01｜`docs/screenshots/` 与最新 E2E 产物不一致**（P1，未解决）
   现象：`docs/screenshots/` 共 29 个 PNG（28 现行 + 历史 `24-ai-settings.png`）；本轮新增的 `28-live-render.png` 已从 `artifacts/e2e/screenshots/` 同步，但其余 27 张现行截图仍是 12/14 快照，未与最新 28 张 E2E 产物逐一核对（哈希可能漂移）。README 已注明增量来源，历史漂移尚未清理。
@@ -52,11 +54,6 @@
   现象：整篇写回走 `editor.replaceRange()` 的 `execCommand('insertText')` 以保留原生撤销栈；document 写回在 edit 模式先切分栏同步渲染。长→长整篇替换实测约 18–21s（5001 行 `x\n`，约 10KB；E2E 排障时的 Chromium 探针，本轮曾因长→长 mock 使 `ai-oversize-replace` 30s 超时而把 mock 改为返回短新全文，最终 E2E 不再覆盖该路径），undo 约 1.2s；5000 行以内的全文指令（润色全文 / 修正错别字）同样走整篇 replace；审阅层一次性渲染全部 diff 行；输入后 120ms 全量重解析预览。最新 run3 的 `openMs≈1584`、`trigger≈152` 不能代表长→长写回。
   证据：`src/renderer/js/editor.js:580-603`、`src/renderer/js/app.js:910-920`、`src/renderer/js/ai-agent.js:331-370`、`src/renderer/js/diff.js:23,191`、`src/renderer/js/app.js:741-746,778-783`、`src/renderer/js/preview.js:200-223`、README:280；e2e 避开了长→长（`scripts/smoke.mjs` 超长剧本返回短新文）。
   建议：大文本写回改 `setRangeText` + 应用级撤销栈（或分帧/延后写回 + 进度提示）；审阅列表虚拟化；为 1000–5000 行补耗时基线；评估 oversize 阈值与预览降级策略。
-
-- **KI-AI-02｜预览区选区执行写回指令会落到旧 textarea 选区**（P2，未解决）
-  现象：预览模式选中文字后执行写回指令，`runCommand` 先切回分栏（`onRequestEditView`），随后 `aiAgent.edit` 才读取 `getSelection`；切回 split 后 `getAiDocumentContext` 改读 textarea 旧选区/光标，可能按旧偏移错位替换，或提示「请先在编辑器中选中…」。可用性未禁用（`commandDocState` 只看选区文本）。规格（`AI-PANEL-SPEC.md:461-462`）设想预览选区会走 `ai-agent.js:98-102` 的「当前选区不支持替换」分支，但 `runCommand` 先切分栏使该分支在界面流程中通常不可达（规格 `:472` 又要求写回类指令在预览模式先切分栏，两处需统一）；e2e 仅验证预览选区可用于普通提问/卡片可用，未点击写回指令。
-  证据：`src/renderer/js/ai-panel.js:660-668,510-515,146-154`、`src/renderer/js/app.js:859-884`、`src/renderer/js/ai-agent.js:93-102,113-126`、`docs/AI-PANEL-SPEC.md:461-462`、`src/main/e2e.js:2534-2538`。
-  建议：切分栏前映射预览选区偏移，或在可用性/执行前明确拒绝并提示；同步规格；补 e2e。
 
 - **KI-AI-03｜写回失败后错误卡「重试」退化为普通聊天，不再进审阅**（P2，未解决）
   现象：Agent 失败即 `discard`；`lastFailedRequest` 只保存文本/上下文，`retryLast` 重发时不带 `_settle`；而审阅请求依赖 `_settle` 在 `finishRequest` resolve。用户点「重试」只得到面板回答（仅「复制」），不会重新进入审阅态；review 激活时 `retryLast` 还会静默 return。
@@ -170,9 +167,9 @@
   建议：回退成功记 warning（新增 `report.warnings` 不参与 pass），两者都失败才记 error；或明确严格语义写入文档。
 
 - **KI-TEST-05｜本轮部分修复仅单测/静态覆盖，E2E 有缺口**（P2，未解决）
-  现象：启动 `restoreFoldersOnStartup=false` 状态一致、保存中外部变更 pending→重放/deleted 复核、BUSY 并发均无 E2E；E2E 未覆盖 to-table replace、insert 模式、预览选区写回、写回失败重试、审阅中并发聊天+redo、长会话上限、会话损坏、baseUrl 守卫、prompt injection；`ai-service` 缺 401/402、idle 超时、`response.failed→failed`、消息上限等单测。
+  现象：启动 `restoreFoldersOnStartup=false` 状态一致、保存中外部变更 pending→重放/deleted 复核、BUSY 并发均无 E2E；E2E 未覆盖 to-table replace、写回失败重试、审阅中并发聊天+redo、长会话上限、会话损坏、baseUrl 守卫、prompt injection；`ai-service` 缺 401/402、idle 超时、`response.failed→failed`、消息上限等单测。
   证据：`tests/qa-render-helpers.test.mjs:93-149,223-259`、`tests/qa-render-fixes.test.mjs:79-106,157-212`、`tests/ai-service.test.mjs`、`src/main/e2e.js`（相关用例缺失）。
-  建议：按 KI 条目补最小用例，优先 KI-AI-02/03/04/05 与启动恢复/重放/E2E 接入。
+  建议：按 KI 条目补最小用例，优先 KI-AI-03/04/05 与启动恢复/重放/E2E 接入。（预览选区 replace 与自定义 selection+insert 写回已由本轮 e2e 覆盖。）
 
 - **KI-REL-03｜发布脚本健壮性**（P2，未解决）
   现象：`publish-release.mjs` 不校验本地 `.sha256` 与资产哈希；`--replace` 先 DELETE 旧资产再上传，失败无回滚/清理；整文件 `readFileSync` 上传（95–138MB）；多资产顺序上传中途失败会留部分资产；`--notes` 文件不存在静默回退；owner/repo 硬编码；无 tag 触发发布 workflow。「硬编码 owner/repo」已在 PROJECT-INFO 记录，其余未覆盖。

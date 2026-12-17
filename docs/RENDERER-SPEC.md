@@ -33,6 +33,7 @@ src/renderer/js/app.js        # 启动、状态、动作分发、快捷键、未
 src/renderer/js/tree.js       # 文件树渲染、展开折叠、右键菜单、行内新建/重命名
 src/renderer/js/editor.js     # textarea 编辑器增强、光标/字数统计、滚动同步（查找栏已迁移到 find-bar.js）
 src/renderer/js/preview.js    # markdown 渲染、链接/图片处理、滚动同步、锚点
+src/renderer/js/preview-source-map.js # 预览 DOM ↔ Markdown 源码偏移映射、选区换算（预览AI写回）
 src/renderer/js/markdown.js   # markdown-it 配置、任务列表、标题 id、代码块语言标签
 src/renderer/js/util.js       # DOM 助手、debounce、路径小工具（纯函数）、格式化
 src/renderer/js/icons.js      # 内联 SVG 图标字符串（含设置页新增的 pencil/eye/keyboard/external/chevronLeft）
@@ -269,7 +270,8 @@ markdown-it 在 module 之前以普通 `<script src="vendor/markdown-it.min.js">
 ### 预览
 - `markdown.js`：`window.markdownit({ html:false, linkify:true, typographer:false, breaks:false, highlight: 可选 })`；
   任务列表 `- [ ] / - [x]` 渲染成 `<input type="checkbox" disabled>`，代码围栏加 `data-lang` 标签；标题生成 slug id（中文保留）。
-- `preview.js`：`preview.innerHTML = md.render(text)`；空内容显示占位提示「开始输入 Markdown…」。
+- `preview.js`：`parseMarkdown` → 按顶层 token 块渲染（共用全文档 env）；空内容显示占位提示「开始输入 Markdown…」。顶层块根元素带 `data-src-start/end`（`token.map` 换算的字符偏移）。
+- `preview-source-map.js`：为行内 `text`/`code_inline` token 写入精确源码 `meta`（`markdown.js` 渲染成 `.md-src-text` span），为 `fence`/`code_block`（含列表/引用内嵌套）按行生成 `.md-src-line` span；覆盖行内格式、链接、软换行、标题、列表、表格、任务列表。`preview.getSelectionSource()` 把 `#preview` 内 DOM Range 换算为 `{start,end,text}` 源码范围，无法映射时返回 `null`（例如实体/转义导致的非等长源码，或只覆盖图片/分隔线）；映射纯函数与 token 标注见 `tests/preview-source-map.test.mjs`。
 - 链接点击拦截：外部 http(s) → `api.openExternal`；`#id` → 容器内滚动；相对/绝对 `.md` 路径 → 应用内打开（`api.joinPath(当前目录, href)` 后 `readFile`）。
 - 图片：`src` 为 `data:` 时保持原样；`http(s):` 图片不加载，替换为 `.remote-image` 占位（「远程图片（离线模式不加载）」+ 原文链接，点击走外部打开）；本地/相对路径 → `api.toAssetUrl(绝对路径)`；解析 base 为当前文档目录；路径无法解析或加载失败显示 `.image-broken` 占位。
 - 预览区滚轮/滚动不同步到编辑器以外的情况要安全（无报错）。
@@ -340,6 +342,7 @@ window.__qm = {
 - 流式渲染：`api.ai.onEvent` → `text_delta` 追加渲染（节流）、`reasoning_delta` 折叠区、`completed` 写 usage、
   `failed` 错误卡片（带重试）、`cancelled` 标记停止；发送时 `requestId` 用 `crypto.randomUUID()`。
 - 写回类指令（`apply ≠ none`）由 `ai-agent.js` 接管，进入编辑区审阅层 `#ai-review-layer`（行级 diff / 逐块勾选 / 保留 / 撤销 / 重新生成；任一侧 >5000 行走 `oversize`「直接替换」显式确认）；空回答、`incomplete`、`cancelled` 与提前 EOF（`NETWORK`）不写回；普通提问不改文档。详见 `docs/AI-PANEL-SPEC.md` §3.12。
+- 预览选区执行写回：`preview-source-map.js` 先把 DOM 选区换算为源码 `start/end`；`runCommand` 在切回分栏前快照文档与选区并传给 `aiAgent.edit`，重做复用该快照；映射失败时 `replace` / 带选区 `insert` 在可用性与执行前双重拒绝，不切视图、不发请求、不读 textarea 旧选区。
 - 上下文：`aiIncludeContext` 默认 false；快捷提问 summary/outline 自动携带当前文档、polish 使用选区；
   文档内容通过 `ai:send({ context: { fileName, content } })` 交给主进程，渲染层不直接调网络。
 - 设置与指令入口：面板 header 齿轮（`#ai-settings-open`）与输入框工具条「管理指令…」（`#ai-commands-open`）

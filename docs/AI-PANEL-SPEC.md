@@ -351,9 +351,14 @@ aiCustomCommands: AiCommand[]   // 默认 []；主进程 state-store 用 ai/ai-c
 - 普通提问仍经「引用 chip」显式附带选区（Codex 式，不再隐式附带实时选区）：选中文字后面板 open 时，选区右下方出现浮动按钮 **「添加到对话」**（`#ai-selection-action`，`mousedown` 不抢焦点以保住选区；编辑器 / 预览区滚动时临时隐藏）；点击（或编辑器右键菜单「添加到 AI 对话」）后，选区快照进入输入框上方的 chip（`.ai-quote-chip[data-quote-chip]`：标签「选中内容 · 文件名」+ 预览 + 字数 + `×` 移除），输入框 placeholder 变为「就引用的内容提问…」，上下文 chip 显示「已引用 N 字 · 随下一条消息发送」。
   - 发送时 chip 内容作为 `context`（`kind=selection`）随消息发送并**随即消耗**；用户消息角标「已附选中内容」；失败重试用 `lastFailedRequest.context` 复原，不再依赖 chip。
   - `buildSendContext` 优先级：① chip → 选区；② 指令 `selectionOnly` 且无 chip → 实时选区兜底；③ 「当前文档」开关 / 指令 `forceContext` → 整篇；④ `noContext`（写回请求 `contextScope=none`）→ 一律不带。**没有 chip 且开关关闭时，提问不带任何上下文**。
-  - 选区来源：编辑 / 分栏模式取 textarea 选区（带 `selectionStart/End`）；**预览模式** textarea 隐藏，改取 `window.getSelection()` 中落在 `#preview-pane` 内的文本（`selectionFrom='preview'`，只有文本、无偏移）。预览区 `mouseup` / `keyup` 触发面板刷新。浮动按钮位置：编辑器用镜像 div 测量 textarea 选区尾部矩形，预览区用 `Range.getClientRects()`。
+  - 选区来源：编辑 / 分栏 / 实时模式取编辑器选区（带源码 `selectionStart/End`）；**预览模式** textarea 隐藏，改取 `window.getSelection()` 中落在 `#preview-pane` 内的渲染文本，并通过 `preview-source-map.js` 换算为 Markdown 源码范围（`selectionFrom='preview'`，映射成功时同时带源码 `selectionStart/End` 与源码 slice 文本；无法映射时才退化为纯文本、偏移为 `null`）。预览区 `mouseup` / `keyup` 触发面板刷新。浮动按钮位置：编辑器用镜像 div 测量 textarea 选区尾部矩形，预览区用 `Range.getClientRects()`。
 - `selectionTarget = { start, end, text, path, fileName }` 是发送时的选区快照，挂在 assistant 消息与 request 上（**不落盘**：`session-snapshot.js` 的字段白名单不含它）。
 - 写回请求不再走 chip / 开关：`requestEditText` 按 `contextScope` 直接构造 `context`（`document` → 整篇、`selection` → 选区、`none` → 不带），详见 §3.12。
+- **预览选区源码映射**（`preview-source-map.js`，渲染层）：
+  - 预览按块渲染，顶层块根元素带 `data-src-start/end`（`token.map` 换算的字符偏移）；行内 `text` / `code_inline` 渲染为 `.md-src-text` span，携带去除 `**`、`*`、链接 URL 等标记后的精确源码片段；`fence` / `code_block`（含列表 / 引用内嵌套）按行拆成 `.md-src-line` span。
+  - 映射覆盖加粗 / 斜体 / 删除线 / 链接 / 行内代码 / 标题 / 列表 / 表格 / 任务列表，以及跨软换行与代码块的选区；软换行两端文本 span 映射出的源码 slice 自动包含中间换行与引用前缀。
+  - DOM Range 端点落在映射 span 内时按 `span.srcStart + 文本偏移` 换算；端点落在元素边界 / 空白文本节点时回退到选区覆盖的首尾映射 span；无法映射（例如 HTML 实体 / 反斜杠转义导致源码与渲染文本非等长，或选区只覆盖图片 / 分隔线）返回 `null`，不会猜测偏移。
+  - `getAiDocumentContext` 在预览模式优先使用映射结果：`selectionFrom` 仍为 `preview`（预览选区矩形测量依赖它），同时带源码 `selectionStart/End` 与源码 slice 文本；映射失败时退化为纯文本 + `null` 偏移。
 
 #### 写回（app.js `applyAiResult`，仍然有效）
 
@@ -398,7 +403,7 @@ applyAiResult(mode: 'insert'|'append'|'replace'|'document', text: string, target
 
 #### e2e 断言（`src/main/e2e.js` 9.6b）
 
-卡片数量与别名（内置 11 条）/ 自定义指令持久化清洗 / 「/」菜单过滤 / 选区指令只附带选中内容（`contextName` 以「选中内容」开头且 `contextChars` 等于选区长度）/ 编辑器右键菜单列出指令与禁用态 / **设置页 AI 指令子页**添加并同步 / 清理恢复。写回相关断言（选区润色、全文修正错别字、重新生成、切换文档自动撤销）见 §3.12。mock 对含「只输出改写后的正文」的请求返回带 ``` 围栏与客套首尾的固定正文，用于验证剥离；`/__last-request` 额外记录 `isCommand / contextName / contextChars`。
+卡片数量与别名（内置 11 条）/ 自定义指令持久化清洗 / 「/」菜单过滤 / 选区指令只附带选中内容（`contextName` 以「选中内容」开头且 `contextChars` 等于选区长度）/ 编辑器右键菜单列出指令与禁用态 / **设置页 AI 指令子页**添加并同步 / 清理恢复。写回相关断言（选区润色、全文修正错别字、重新生成、切换文档自动撤销）见 §3.12；预览选区专项断言含「textarea 保留旧选区 → 预览选中「苟且」→ 润色替换到正确位置」和「自定义 selection+insert 在预览选区末尾插入」两条。mock 对含「只输出改写后的正文」的请求返回带 ``` 围栏与客套首尾的固定正文，用于验证剥离；`/__last-request` 额外记录 `isCommand / contextName / contextChars`。
 
 #### 单测
 
@@ -418,7 +423,7 @@ applyAiResult(mode: 'insert'|'append'|'replace'|'document', text: string, target
 | --- | --- | --- | --- | --- | --- |
 | `none` | 仅对话，不写回 | 按 `scope` | 不进审阅 | — | 不写回 |
 | `replace` | 选区的新文本 | `scope=selection`→选区；`scope=document`→整篇；`scope=none`→选区（强制） | 选区（`original = selection.text`） | 回答即新选区文本 | `applyAiResult('replace', finalText, 选区 target)` |
-| `insert` | 插入片段 | 按 `scope` | 整篇文档 | `insertDocument(original, position, 回答)`；`position` = 有选区时选区末尾，否则光标位置；预览区选区无偏移时兜底文末 | `applyAiResult('document', finalText, { path })` |
+| `insert` | 插入片段 | 按 `scope` | 整篇文档 | `insertDocument(original, position, 回答)`；`position` = 有选区时选区末尾（预览选区用映射后的源码 `end`），否则光标位置；`selection` 无法映射的预览选区在发起前拒绝，不静默兜底 | `applyAiResult('document', finalText, { path })` |
 | `append` | 追加片段 | 按 `scope` | 整篇文档 | `appendDocument(original, 回答)` | `applyAiResult('document', finalText, { path })` |
 | `document` | 完整新文 | **强制整篇**（覆盖 `scope`） | 整篇文档 | 回答即新全文 | `applyAiResult('document', finalText, { path })` |
 
@@ -428,7 +433,7 @@ applyAiResult(mode: 'insert'|'append'|'replace'|'document', text: string, target
 - `appendDocument(original, text)`：空原文直接返回 `text`；原文以 `\n\n` 结尾直接拼接；以单个 `\n` 结尾补一个 `\n`；否则补 `\n\n`；**不修改原文字节**。
 - `insertDocument(original, position, text)`：位置 clamp 到 `[0, len]`；非数字 / 非有限值兜底文末，小数向下取整；不修改原文字节。
 - `applyHunks` 往返：只新增「一个空行」的 hunk 其 `newText` 也是 `''`（与纯删除同形），实现按 `added` 行数判断是否纯删除，避免插入/保留首尾空行时被静默丢弃（`tests/diff.test.mjs` 新增「新增空行 / 首行空行」往返与专项断言）。
-- `redo` / 「重新生成」用同一 `mode` + `contextScope` 重新执行（仍走同一 `apply` 去向）。
+- `redo` / 「重新生成」用同一 `mode` + `contextScope` 重新执行（仍走同一 `apply` 去向），并复用发起时保存的文档 / 选区快照（`review.snapshot`），不因预览→分栏切换改读 textarea 旧选区。
 
 #### `resolveEditPlan(command, { hasSelection, hasDocument })`（`src/renderer/js/ai-commands.js`，纯函数）
 
@@ -446,21 +451,22 @@ resolveEditPlan(command, { hasSelection, hasDocument }) => {
 - `requiresSelection = apply==='replace' || contextScope==='selection'`；`requiresDocument = apply!=='none' || contextScope==='document'`。
   - 即：`apply=replace` 必须有选区；写回类必须有文档；`scope=selection`（或 replace/none 强制选区）仍需选区；`apply=document` 覆盖 scope、不要求选区。
   - 原因文案：缺选区「先在编辑器中选中文字」；缺文档「请先打开或新建一个文档」。
-- `ai-panel.runCommand` 用同一 plan 分派：`mode='none'` → 普通对话（`forceContext = contextScope==='document'`、`selectionOnly = contextScope==='selection'`）；否则 `aiAgent.edit({ instruction, mode, contextScope })`。
+- `ai-panel.runCommand` 用同一 plan 分派：`mode='none'` → 普通对话（`forceContext = contextScope==='document'`、`selectionOnly = contextScope==='selection'`）；否则在切视图前快照文档 / 选区，并 `aiAgent.edit({ instruction, mode, contextScope, document, selection })`。`replace` 与带选区的 `insert` 若拿不到源码偏移（预览选区映射失败），卡片禁用并在执行前拒绝，不切视图、不发请求。
 - 卡片 / 菜单副标题与 title 按 plan 显示：`替换选区 / 插入到光标 / 追加到文末 / 整篇替换 / 仅回答` + `附带选区 / 附带当前文档 / 不附带内容`。
 
 #### Agent 接口（`src/renderer/js/ai-agent.js`）
 
 ```js
 const agent = createAiAgent({ request, applyEdits, undo, toast, getSelection, getDocument })
-await agent.edit({ instruction, mode: 'replace'|'insert'|'append'|'document', contextScope: 'selection'|'document'|'none', redoOf? })
+await agent.edit({ instruction, mode: 'replace'|'insert'|'append'|'document', contextScope: 'selection'|'document'|'none', redoOf?, document?, selection? })
 agent.keep() / agent.replaceDirect() / agent.discard() / agent.redo() / agent.isActive()
 ```
 
-- review 记录：`mode` / `contextScope` / `instruction` / `original` / `target` / `position`（insert）/ `modified` / `hunks` / `selected` / `status` / `warning`。
-- `getSelection` 返回 `{start, end, text}`；预览区选区 `start/end` 为 `null`（不再伪造成 0 偏移）：
-  - `replace` 必须同时有非空选区与整数偏移；预览区选区（无偏移）→ 提示「当前选区不支持替换，请在编辑器中选中文字后再试」，不进入审阅；
-  - 其它写回模式必须已打开文档（`getDocument().hasDocument`）。
+- review 记录：`mode` / `contextScope` / `instruction` / `original` / `target` / `position`（insert）/ `modified` / `hunks` / `selected` / `status` / `warning`，以及 `snapshot: { document, selection }`（重做复用）。
+- `getSelection` 返回 `{start, end, text}`；编辑器选区与可映射的预览选区都带整数 `start/end`；预览选区映射失败时 `start/end=null`（不伪造成 0 偏移）：
+  - `replace` 必须同时有非空选区与整数偏移；预览区选区映射失败 → 可用性禁用并在执行前提示「当前预览选区无法定位到源码，请在编辑器中选中文字后再试」，不切换视图、不发请求；
+  - 其它写回模式必须已打开文档（`getDocument().hasDocument`）；`insert` 带选区时同样要求整数偏移，避免静默插入到文末；
+  - 调用方传入的 `document` / `selection` 快照优先于重新读取编辑器状态；`runCommand` 在 `onRequestEditView` 前创建快照，`redo` 复用 `review.snapshot`。
 - `request` 由 `ai-panel.js` 的 `requestEditText` 提供：按 `contextScope` 构造 `context`（`document` → `forceContext` 整篇；`selection` → `selectionOnly` 选区；`none` → `noContext` 不带，不回落到引用 chip / 「当前文档」开关）；复用同一条流式链路（回答仍出现在面板里），在 `finishRequest` 时通过 `request.settle` 回调交付完整文本。
 - **约定式 Agent**：单轮请求 → 回答 → 剥壳 → `composeEditedText` 合成修改后文本 → `diffLines` → `resolveReviewOutcome` → 审阅态。预留「真 Agent（工具调用）」：换 request / parse 即可，edit / 审阅 / 应用逻辑不动。
 
@@ -469,7 +475,7 @@ agent.keep() / agent.replaceDirect() / agent.discard() / agent.redo() / agent.is
 - 指令 `apply ≠ 'none'` → 进审阅态（写回类指令）；`apply = 'none'`（总结 / 大纲）→ 普通对话。
 - **普通提问不进审阅态**：即使输入框带引用 chip，用户打字提问（如「这段什么意思」）也只是问答，回答只有「复制」。
 - 审阅进行中再次触发指令 → 提示「请先处理当前修改」。
-- 写回类指令在预览模式触发时先切回分栏（让用户看到编辑区里的 diff）。
+- 写回类指令在预览模式触发时先切回分栏（让用户看到编辑区里的 diff）。预览选区映射与上下文快照均发生在切换之前；映射失败会在切换之前拒绝，因此既不会读旧 textarea 选区，也不会出现「按规格应拒绝但已切走」的不可达分支。
 
 #### 空 / 无效输出不写回（v1.3）
 

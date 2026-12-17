@@ -902,8 +902,9 @@ function resetToWelcome() {
  * 选区来源有两种：
  * - 当前编辑器（textarea 或实时渲染 CM6）的选区（编辑 / 分栏 / 实时模式）：
  *   带源码 start/end，可供「替换选区」定位
- * - 预览区的鼠标选区（预览模式，textarea 隐藏时）：只能取到文本，selectionFrom='preview'，
- *   这种选区没有 textarea 偏移，回答后不提供「替换选区」，只有插入 / 追加
+ * - 预览区的鼠标选区（预览模式，textarea 隐藏时）：优先通过预览 DOM→源码映射换算为
+ *   源码 start/end 与源码文本（selectionFrom='preview'，可替换）；无法映射时退化为纯文本，
+ *   start/end 为 null，只用于普通提问 / 引用 chip
  */
 function getAiDocumentContext() {
   const selection = state.doc && editor ? editor.getSelection?.() : null
@@ -912,12 +913,20 @@ function getAiDocumentContext() {
   let selectionText = String(selection?.text || '')
   let selectionFrom = selectionText ? 'editor' : 'none'
   if (state.doc && state.viewMode === 'preview') {
-    // 预览模式：编辑器选区是历史值，以预览区实际选中的文本为准
-    const live = readPreviewSelection()
-    selectionText = live
-    selectionStart = null
-    selectionEnd = null
-    selectionFrom = live ? 'preview' : 'none'
+    // 预览模式：编辑器选区是历史值，以预览区实际选中内容及其源码映射为准
+    const mapped = preview?.getSelectionSource?.()
+    if (mapped && Number.isInteger(mapped.start) && Number.isInteger(mapped.end)) {
+      selectionText = String(mapped.text ?? '')
+      selectionStart = mapped.start
+      selectionEnd = mapped.end
+      selectionFrom = 'preview'
+    } else {
+      const live = readPreviewSelection()
+      selectionText = live
+      selectionStart = null
+      selectionEnd = null
+      selectionFrom = live ? 'preview' : 'none'
+    }
   }
   return {
     fileName: state.doc?.fileName || '',
@@ -925,8 +934,8 @@ function getAiDocumentContext() {
     content: state.doc?.content || '',
     selectionText,
     selectionFrom,
-    selectionStart: selectionFrom === 'editor' ? selectionStart : null,
-    selectionEnd: selectionFrom === 'editor' ? selectionEnd : null,
+    selectionStart: selectionFrom === 'none' ? null : Number.isInteger(selectionStart) ? selectionStart : null,
+    selectionEnd: selectionFrom === 'none' ? null : Number.isInteger(selectionEnd) ? selectionEnd : null,
     wordCount: state.doc ? state.wordCount : 0,
   }
 }
