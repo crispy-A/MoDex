@@ -1,8 +1,8 @@
 # MoDex 已知问题与未解决事项（KNOWN-ISSUES）
 
 > **盘点日期**：2026-12-17
-> **代码基线**：`8ff48fb`（`feat: 新增实时渲染模式并合入本轮缺陷修复`）+ 2026-12-17 预览选区源码映射修复（**已本地提交、未推送、未发版、未重新打包**）
-> **验证基线**：`npm test` 283/283；`npm run check` 85/85；`npm run check:live` 通过（bundle 284.8 KB）；`npm run smoke` 239/239 + 阶段二通过（28 张截图）；`git diff --check` 通过
+> **代码基线**：`v1.3.0` 发布提交（`release: v1.3.0（实时渲染模式 + 预览选区写回 + 发布校验）`；见 git tag `v1.3.0`）
+> **验证基线**：`npm test` 283/283；`npm run check` 86/86；`npm run check:live` 通过（bundle 284.8 KB）；`npm run smoke` 239/239 + 阶段二通过（源码 / 便携版 / 已安装 exe 均通过）；`npm run screenshots:check` 通过（28 张现行截图 + `SHA256SUMS.txt`）；`git diff --check` 通过
 > **定位**：README「已知限制」面向用户描述产品边界；`docs/QA-REPORT.md` 是 v1.0.0 历史审计快照；本文件是**工程侧未解决问题、技术债与后续改进项的唯一汇总**，用于排期、发版前检查与后续审计。
 > **行号说明**：证据中的 `文件:行号` 基于上述代码基线；后续改动后可能漂移，请按函数名/关键字定位。
 > **关联文档**：[README](../README.md)（已知限制）、[CONTRACTS](CONTRACTS.md)、[AI-PANEL-SPEC](AI-PANEL-SPEC.md)、[SAVE-SPEC](SAVE-SPEC.md)、[RENDERER-SPEC](RENDERER-SPEC.md)、[SETTINGS-PROPOSAL](SETTINGS-PROPOSAL.md)、[QA-REPORT](QA-REPORT.md)、`PROJECT-INFO.local.md`（本地，不提交）。
@@ -15,7 +15,7 @@
 - **提交 / 推送约定**：每轮修改功能或修复 bug，完成并验证后自动在本地当前分支提交；**只有用户明确说明时才执行 `git push`**（含 tag / release 分支）。详见 [AGENTS.md](../AGENTS.md) 与 README「提交与推送约定」。
 - **本轮已修复项不重复列入下文**，见 §1；产品边界与已文档化限制见 §6。
 
-## 1. 本轮已修复（2026-12-16 修复批次 + 2026-12-17 预览选区映射修复，已本地提交 / 未发版）
+## 1. 本轮已修复（v1.3.0）
 
 | 域 | 修复内容 | 回归/文档 |
 | --- | --- | --- |
@@ -31,20 +31,14 @@
 | 实时渲染模式 | 新增第 4 种视图 `live`（CodeMirror 6 离线 bundle；块级实时渲染，源码唯一事实源；当前块源码、其余块 HTML Widget）；设置页 / 视图菜单 / `Ctrl+4` 切换；实时模式隐藏三态切换；接入共享查找栏、AI 选区与审阅、图片粘贴、撤销重做；7 套预览样式复用 | `tests/live-blocks.test.mjs`、`live-proxy`、`live-mode-contract`、`npm run check:live`、e2e 实时渲染专项（输入 `# 标题` 自动渲染 H1 / 查找 / AI 审阅 / 设置切换） |
 | 预览选区 AI 写回 | 预览渲染按 token.map / 行内 token / 代码块行记录 DOM→源码偏移；预览选区换算为源码 `start/end` 与源码 slice；`runCommand` 切视图前快照文档/选区并传给 Agent，`redo` 复用快照；映射失败时 `replace` / 带选区 `insert` 禁用或在执行前拒绝；修复 KI-AI-02 | `tests/preview-source-map.test.mjs`、e2e「预览选区 + 润色替换到正确位置」「预览选区 + 自定义 insert 写回」、AI-PANEL-SPEC / RENDERER-SPEC |
 | 文档 | README/CONTRACTS/AI-PANEL-SPEC/RENDERER-SPEC/SAVE-SPEC/AUTOSAVE-SPEC/SETTINGS-PROPOSAL/MULTI-FOLDER-SPEC/APP-MENUBAR-SPEC/QA-REPORT 口径对齐；截图 29/28 口径；`.acl-recovery/` 忽略；本文件 | `git log` / 本文件 |
+| 截图同步与校验 | 28 张现行 E2E 截图同步到 `docs/screenshots/`（保留历史 `24-ai-settings.png`），逐一核对 SHA256 并写入 `docs/screenshots/SHA256SUMS.txt`；新增 `npm run screenshots:sync` / `screenshots:check` 与发版 checklist 步骤；修复 KI-DOC-01 | `scripts/sync-screenshots.mjs`、`docs/screenshots/SHA256SUMS.txt`、README「截图口径」 |
+| v1.3.0 发布资产 | 版本 1.2.0 → 1.3.0；重建便携版（331.7 MB / 134 文件）、安装包（94.8 MB）、zip（132.1 MB）与 `.sha256`；便携版与已安装 exe 两阶段 smoke 均 239/239 + 阶段二；静默安装/卸载复验（安装后 335.9 MB / 136 文件）；更新 README / INSTALLER / RELEASE NOTES；修复 KI-REL-01 | `docs/INSTALLER.md`、`docs/RELEASE-NOTES-v1.3.0.md`、release 资产哈希 |
 
 ## 2. 发版前待办（P1）
 
-- **KI-REL-01｜发布资产与安装验证未随本轮修复重建**（P1，未解决）
-  现象：`release/` 仍是 v1.2.0（12/14）产物；本轮未重新 `npm run package` / `npm run installer`，未跑 `npm run smoke -- --app <便携或已安装 exe>`，未做安装/卸载复验；`docs/INSTALLER.md:44`（安装后约 338.8 MB / 150 个文件）与 `:51`（196/196）未复测。README/PROJECT-INFO 已注明「未重打包/未重跑」，但直接复用旧资产会漏掉本轮修复。
-  建议：发版前重打包 → 便携版与已安装 exe 各跑一次两阶段 smoke → 复测安装目录体积/文件数/哈希 → 更新 `docs/INSTALLER.md`、README 下载区、PROJECT-INFO §12。
-
-- **KI-REL-02｜预览选区映射修复已本地提交，待推送与 CI 验证**（P1，未解决）
-  现象：预览选区源码映射修复已按约定在本地提交（提交信息见 `git log`；当前单测 283）；尚未推送，远端与 CI 记录仍是 `d1e7b4d`（上一轮 `8ff48fb` 也尚未推送）。按约定推送只在用户明确说明时执行，因此 CI 尚未验证。`2026-12-01.md` 仍为本地残留（见 KI-ENG-03）。
-  建议：用户明确要求推送时执行 `git push`，确认 CI 通过后更新 PROJECT-INFO 的 CI/提交记录；不要误加 `2026-12-01.md` / `未命名.md` / `.acl-recovery/`。
-
-- **KI-DOC-01｜`docs/screenshots/` 与最新 E2E 产物不一致**（P1，未解决）
-  现象：`docs/screenshots/` 共 29 个 PNG（28 现行 + 历史 `24-ai-settings.png`）；本轮新增的 `28-live-render.png` 已从 `artifacts/e2e/screenshots/` 同步，但其余 27 张现行截图仍是 12/14 快照，未与最新 28 张 E2E 产物逐一核对（哈希可能漂移）。README 已注明增量来源，历史漂移尚未清理。
-  建议：发版前把 `artifacts/e2e/screenshots/` 的 28 张同步到 `docs/screenshots/`（保留历史 24 号文件），并在发版 checklist 固化；中长期脚本化/校验哈希。
+- **KI-REL-02｜v1.3.0 发布提交已本地提交，待推送与 CI 验证**（P1，未解决）
+  现象：v1.3.0 修复与发版准备已本地提交（见 `git log`；单测 283、check 86、源码 / 便携版 / 已安装 exe smoke 均 239/239 + 阶段二，截图校验通过）；尚未推送，远端与 CI 记录仍是 `d1e7b4d`，GitHub Release `v1.3.0` 尚未创建。按约定推送只在用户明确说明时执行；本轮已获明确授权，待推送与发版后关闭。`2026-12-01.md` 仍为本地残留（见 KI-ENG-03）。
+  建议：推送 main / release/v1.3.0 / tag `v1.3.0`，确认 CI 与 GitHub Release 后更新 PROJECT-INFO 并关闭本条目；不要误加 `2026-12-01.md` / `未命名.md` / `.acl-recovery/`。
 
 ## 3. 未解决问题 · P2（下一轮优先）
 
@@ -266,9 +260,9 @@
 - **KI-ENG-02｜工程门禁与工具链**（P3，未解决）
   `npm test` 产生大量 `MODULE_TYPELESS_PACKAGE_JSON` 告警（渲染层 .js 为 ESM 但根 `package.json` 无 `"type"`；`check-syntax.mjs:31-35` 已用临时 `.mjs` 规避）；无 lint/format 配置；`check-syntax.mjs:17-26` 只校验 JS/MJS，不覆盖 JSON/HTML/CSS/ISL/YAML。建议：加 `src/renderer/package.json` 声明 `{"type":"module"}`（或改 `.mjs`）；补 JSON/HTML/CSS 基础校验；引入 eslint/prettier/biome 纳入 CI。
 - **KI-ENG-03｜工作区与文档数字维护靠手工**（P3，未解决）
-  `2026-12-01.md`（0B）未跟踪、`未命名/` 空目录（`未命名.md` 已 ignore）；基线数字散落 README/PROJECT-INFO/INSTALLER/SETTINGS-PROPOSAL/QA-REPORT，无单一数据源或校验脚本；截图同步见 KI-DOC-01。建议：清理或忽略本地残留；脚本校验测试数/截图哈希；发版 checklist 固化同步步骤。
+  `2026-12-01.md`（0B）未跟踪、`未命名/` 空目录（`未命名.md` 已 ignore）；基线数字散落 README/PROJECT-INFO/INSTALLER/SETTINGS-PROPOSAL/QA-REPORT，无单一数据源或校验脚本；截图同步 / 哈希校验已由 `scripts/sync-screenshots.mjs`（`npm run screenshots:sync` / `screenshots:check`）与 `docs/screenshots/SHA256SUMS.txt` 覆盖（KI-DOC-01 已修复）。建议：清理或忽略本地残留；脚本校验测试数；发版 checklist 固化同步步骤。
 - **KI-DOC-02｜历史文档快照与当前数字并存（维护约定）**（P3，设计取舍）
-  `docs/QA-REPORT.md`（v1.0.0 快照）、`docs/RELEASE-NOTES-v*`（历史发布说明）、`docs/INSTALLER.md`（v1.2.0 发布记录）、`SETTINGS-PROPOSAL.md` §14.3（2026-12-12 历史验收）内的旧数字均为有意保留；README/PROJECT-INFO 已区分「发布时」与当前工作树。建议：继续按「历史/当前」标注维护，每次发版只更新当前基线，历史快照加日期说明；本次已修正 `docs/CONTRACTS.md` 中 `setDirty` 的过时注释。
+  `docs/QA-REPORT.md`（v1.0.0 快照）、`docs/RELEASE-NOTES-v*`（历史发布说明）、`docs/INSTALLER.md`（v1.3.0 当前记录与历史版本对照）、`SETTINGS-PROPOSAL.md` §14.3（2026-12-12 历史验收）内的旧数字均为有意保留；README/PROJECT-INFO 已区分「发布时」与当前基线。建议：继续按「历史/当前」标注维护，每次发版只更新当前基线，历史快照加日期说明；本次已修正 `docs/CONTRACTS.md` 中 `setDirty` 的过时注释。
 
 ## 5. 需要产品决策 / 待验证
 

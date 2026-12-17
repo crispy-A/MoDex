@@ -1,7 +1,7 @@
 {
   "name": "modex",
   "productName": "MoDex",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "MoDex：轻量化 Markdown 编辑器桌面应用，支持编辑、预览、文件与文件夹管理",
   "main": "src/main/main.js",
   "author": "crispy-A",
@@ -14,6 +14,8 @@
     "smoke": "node scripts/smoke.mjs",
     "build:live": "node scripts/build-live.mjs",
     "check:live": "node scripts/build-live.mjs --check",
+    "screenshots:sync": "node scripts/sync-screenshots.mjs",
+    "screenshots:check": "node scripts/sync-screenshots.mjs --check",
     "package": "node scripts/package.mjs",
     "installer": "node scripts/installer.mjs",
     "icons": "node scripts/build-icons.mjs"

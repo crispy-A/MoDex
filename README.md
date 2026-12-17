@@ -23,7 +23,7 @@
 | 工作区 | **同时打开多个文件夹**（Codex 项目列表式侧栏）：文件夹可展开/折叠/切换、从列表移除（不删除磁盘文件）、启动时可恢复上次打开的文件夹（可在设置中关闭）；每个文件夹独立监听外部变更 |
 | 编辑 | Markdown 源码编辑、Tab 缩进、Enter 自动续写列表、加粗/斜体/链接/行内代码快捷键、查找（Ctrl+F）、**粘贴 / 拖入图片**（自动存到文档目录 `assets/` 并在光标处插入相对引用，Ctrl+Z 可撤销；未命名文档先另存为） |
 | 预览 | 实时渲染（标题/列表/任务列表/表格/引用/代码块/图片/链接）、标题锚点、编辑与预览按比例双向滚动同步 |
-| 实时渲染（新） | **第 4 种视图模式**：在编辑区原地把 Markdown 块渲染为 HTML（标题、段落、列表、任务列表、表格、引用、代码块、图片、分割线）。**源码仍是唯一事实源**：光标 / 选区所在的块显示 Markdown 源码，其余块渲染；按 Enter 离开 `# 标题` 后自动显示一级标题，点击已渲染块回到源码编辑；保存 / AI 写回 / 版本哈希仍针对原文，无 DOM↔Markdown 往返损失。支持通过 `Ctrl+4`、视图菜单或设置切换；**实时模式下隐藏编辑 / 分栏 / 预览三态切换**，需通过设置、视图菜单或 `Ctrl+1/2/3` 返回 |
+| 实时渲染 | **第 4 种视图模式**：在编辑区原地把 Markdown 块渲染为 HTML（标题、段落、列表、任务列表、表格、引用、代码块、图片、分割线）。**源码仍是唯一事实源**：光标 / 选区所在的块显示 Markdown 源码，其余块渲染；按 Enter 离开 `# 标题` 后自动显示一级标题，点击已渲染块回到源码编辑；保存 / AI 写回 / 版本哈希仍针对原文，无 DOM↔Markdown 往返损失。支持通过 `Ctrl+4`、视图菜单或设置切换；**实时模式下隐藏编辑 / 分栏 / 预览三态切换**，需通过设置、视图菜单或 `Ctrl+1/2/3` 返回 |
 | 视图 | 编辑 / 分栏 / 预览 / 实时渲染四种模式，侧栏可拖拽显隐与调宽，编辑/预览分隔条可拖拽；实时模式为单栏编辑面 |
 | 设置 | **统一设置页**：Codex 式左侧分组导航（通用 / 编辑 / 预览 / AI 助手 / 快捷键 / 关于与数据 6 分区）+ 搜索 + 即改即存；AI 指令改为设置子页；**启动**（恢复上次文件夹 / 启动时打开欢迎页或上次文件）、**默认视图**（编辑 / 分栏 / 预览 / 实时渲染，切换立即生效并持久化）、**编辑器**（字体等宽或系统 / Tab 宽度 / 自动换行）、**预览**（同步滚动 / 内容宽度）、**快捷键自定义**（录制 / 冲突检测 / 恢复默认）、**设置备份**（导出 / 导入 JSON，不含 API Key 与会话）、**数据目录与最近记录**（打开目录 / 清空）；入口：工具栏最右齿轮 / `Ctrl+,` / 帮助菜单 |
 | 文件 | 新建文档、打开文件（对话框/文件树/系统二次打开）、保存（Ctrl+S）、另存为（Ctrl+Shift+S）、关闭文档；工具栏为品牌/侧栏/应用菜单 + 视图/主题/AI/设置，操作入口保留在菜单与快捷键 |
@@ -83,7 +83,7 @@
 | --- |
 | ![实时渲染](docs/screenshots/28-live-render.png) |
 
-> **截图口径（29 个文件 / 28 张现行）**：`docs/screenshots/` 共 29 个 PNG。其中 `24-ai-settings.png` 是 v1.1 及更早版本的旧「AI 设置」弹窗历史截图（v1.2 统一设置页后该弹窗已退役，保留用于 `docs/QA-REPORT.md` §17 引用）；现行有效截图为 **28 张**，由 `npm run smoke` 生成（新增 `28-live-render.png`；其余截图与最新产物的同步情况见 `docs/KNOWN-ISSUES.md` KI-DOC-01）。
+> **截图口径（29 个文件 / 28 张现行）**：`docs/screenshots/` 共 29 个 PNG。其中 `24-ai-settings.png` 是 v1.1 及更早版本的旧「AI 设置」弹窗历史截图（v1.2 统一设置页后该弹窗已退役，保留用于 `docs/QA-REPORT.md` §17 引用）；现行有效截图为 **28 张**，由 `npm run smoke` 生成。`docs/screenshots/SHA256SUMS.txt` 记录当前 28 张的 SHA256；`npm run screenshots:sync` 从 `artifacts/e2e/screenshots/` 同步并写清单，`npm run screenshots:check` 只读校验（已纳入发版 checklist）。
 
 ## 设计语言（Codex 风格）
 
@@ -130,16 +130,16 @@ npm start        # 启动应用
 
 ## 下载（GitHub Releases）
 
-- **Windows 安装包**：[MoDex-1.2.0-setup.exe](https://github.com/crispy-A/MoDex/releases/download/v1.2.0/MoDex-1.2.0-setup.exe)（94.7 MB）
-- **绿色便携版**：[MoDex-1.2.0-win32-x64-portable.zip](https://github.com/crispy-A/MoDex/releases/download/v1.2.0/MoDex-1.2.0-win32-x64-portable.zip)（132 MB，解压即用）
-- 校验文件（`.sha256`）与安装包/便携版同一 Release 页面提供；更新说明见 [docs/RELEASE-NOTES-v1.2.0.md](docs/RELEASE-NOTES-v1.2.0.md)。
+- **Windows 安装包**：[MoDex-1.3.0-setup.exe](https://github.com/crispy-A/MoDex/releases/download/v1.3.0/MoDex-1.3.0-setup.exe)（94.8 MB）
+- **绿色便携版**：[MoDex-1.3.0-win32-x64-portable.zip](https://github.com/crispy-A/MoDex/releases/download/v1.3.0/MoDex-1.3.0-win32-x64-portable.zip)（132.1 MB，解压即用）
+- 校验文件（`.sha256`）与安装包/便携版同一 Release 页面提供；更新说明见 [docs/RELEASE-NOTES-v1.3.0.md](docs/RELEASE-NOTES-v1.3.0.md)。
 - 仓库不再提交二进制文件（安装包/便携版通过 [Releases](https://github.com/crispy-A/MoDex/releases) 分发），保持仓库轻量。
 
 ## 打包便携版
 
 ```powershell
 npm run package
-# 产物：release/MoDex-1.2.0-win32-x64/MoDex.exe
+# 产物：release/MoDex-1.3.0-win32-x64/MoDex.exe
 ```
 
 打包脚本复用 `node_modules/electron/dist` 已解压的运行时，**只把 `src/` 与 `assets/` 放进
@@ -157,7 +157,7 @@ npm run package
 ```powershell
 winget install JRSoftware.InnoSetup   # 首次：安装 Inno Setup 6（仅构建机需要）
 npm run installer
-# 产物：release/MoDex-1.2.0-setup.exe（约 94.7 MB）
+# 产物：release/MoDex-1.3.0-setup.exe（约 94.8 MB）
 ```
 
 ![安装向导](docs/installer/installer-wizard.png)
@@ -166,18 +166,20 @@ npm run installer
 - 升级使用固定 AppId 覆盖安装；**卸载保留** `%APPDATA%\MoDex`（设置、AI 会话与加密后的 API Key），重装自动恢复；
 - 安装包未签名，首次运行 SmartScreen 可能提示「未知发布者」；桌面/开始菜单图标为 MoDex Logo；详细说明、构建参数与验证记录见
   [docs/INSTALLER.md](docs/INSTALLER.md)。
-- **v1.2.0 发布时**已用「安装 → 已安装 exe 跑完整两阶段 smoke（196/196 + 阶段二）→ 静默卸载」验证清理干净；本轮（2026-12-17 本地提交，含预览选区源码映射修复；未推送）修复后**未重新打包 / 重装**，源码两阶段 smoke 为 **239/239 + 阶段二**（安装包验证记录仍见 `docs/INSTALLER.md` 的 v1.2.0 历史记录）。
+- **v1.3.0 发布时**已用「安装 → 已安装 exe 跑完整两阶段 smoke → 静默卸载」验证清理干净；便携版与已安装 exe 的 smoke 均通过（具体断言数、文件数、哈希与体积见 [docs/INSTALLER.md](docs/INSTALLER.md)）。
 - 安装包与便携版通过 **GitHub Releases** 分发（含 `.sha256` 校验）；仓库只保留源码与构建脚本，二进制不入库。
 
 ## 测试与验收
 
 ```powershell
 npm test                                   # 单元测试：文件系统 / 保存服务 / 状态 / AI 指令 / 协议与预算 / 审阅态纯函数（ai-commands、ai-responses、ai-service、ai-store、diff、session-snapshot、qa-ai-contract）/ 设置页（qa-settings-page）/ 快捷键（shortcuts、settings-shortcuts）/ 设置备份（settings-backup）/ 实时渲染（live-blocks、live-proxy、live-mode-contract）/ 预览源码映射（preview-source-map）/ 主进程与渲染修复（main-hardening、qa-main-security、qa-render-fixes、qa-render-helpers、qa-editor）/ 安全回归 / 契约一致性（283 项）
-npm run check                              # 语法门禁：src / scripts / tests 下全部 JS/MJS 可解析（85 个文件）
+npm run check                              # 语法门禁：src / scripts / tests 下全部 JS/MJS 可解析（86 个文件）
 npm run build:live                         # 重新生成实时渲染编辑器 CM6 离线 bundle（修改 src/renderer/live/ 后执行）
 npm run check:live                         # 校验已提交 bundle 与源码一致（CI 门禁）
+npm run screenshots:sync                   # npm run smoke 后同步 28 张截图到 docs/screenshots/ 并写 SHA256SUMS.txt
+npm run screenshots:check                  # 校验 docs/screenshots/ 与 artifacts/e2e/screenshots/、SHA256SUMS.txt 一致
 npm run smoke                              # 两阶段端到端验收：界面断言 239 项 + 关闭自动保存
-npm run smoke -- --app "release/MoDex-1.2.0-win32-x64/MoDex.exe"   # 验收打包产物
+npm run smoke -- --app "release/MoDex-1.3.0-win32-x64/MoDex.exe"   # 验收打包产物
 ```
 
 > CI：`.github/workflows/ci.yml` 在 `windows-latest` 上执行 `npm ci --ignore-scripts` → `npm run check` → `npm run check:live` → `npm test`；
@@ -213,7 +215,7 @@ P0=0、P1=0；P2 中的「外部修改覆盖」「IPC 来源校验」「CSP 补�
 其余 P2 为不阻塞的后续建议。*（报告中的「轻墨」为更名前名称，即本产品 MoDex。）*
 **v1.1 起的增量**（AI 生成参数、回收站失败中止、并发打开令牌、主进程安全模块单测、AI 指令与写回、统一设置页、设置页 P1/P2 偏好与快捷键自定义等）不在该快照内。
 **2026-12-16 修复批次**（未发版）进一步补齐：AI 写回语义重构（续写追加 / 整理为表格替换）、提前 EOF / 空回复 / incomplete 不写回且 incomplete 随会话持久化、长文 oversize 显式确认、BUSY 竞态；设置备份对裸 settings 保留现有指令、启动恢复状态一致、设置页快捷键隔离与 `app:settings` 改绑、菜单保焦点、多行缩进 / 空列表回车可撤销、保存期间外部变更重放；`saveImage` 目录白名单与 base64 严格校验、当前文件父目录监听、渲染崩溃关窗不挂死；以及文档漂移清理。
-当前单测为 **283 项**、`npm run check` **85 个文件**、`npm run check:live` 通过（bundle 284.8 KB）、源码两阶段 smoke **239/239 + 阶段二**（2026-12-17 本地提交；未推送 / 未重打包 / 重装），以 `npm test` 与 git 历史为准。
+当前单测为 **283 项**、`npm run check` **86 个文件**、`npm run check:live` 通过（bundle 284.8 KB）、源码两阶段 smoke **239/239 + 阶段二**（v1.3.0，2026-12-17）；便携版与已安装 exe 的验证记录见 [docs/INSTALLER.md](docs/INSTALLER.md)，以 `npm test` 与 git 历史为准。
 多文件夹、单条导航栏、自动保存、预览样式、AI 助手、微动效与安装包的验收见报告 §13/§14/§15/§16/§17/§18/§19；AI 实现契约见
 `docs/AI-PANEL-SPEC.md`，设计稿见 `docs/mockups/`；7 套预览样式的调研对比见 `docs/MARKDOWN-STYLE-GALLERY.md`。
 当前未解决问题、技术债与发版前待办统一见 [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md)（2026-12-17 盘点）。
@@ -286,6 +288,7 @@ MoDex/
 - 实时渲染模式当前为**块级**实时渲染：光标 / 选区所在的块（含多行列表、表格、引用）整体显示 Markdown 源码，离开块后渲染；块内行级隐藏标记、表格单元格直接编辑等细化交互尚未实现。点击已渲染块会回到源码编辑；查找与复制均基于源码文本。实时模式下隐藏编辑/分栏/预览三态切换（设计如此），可通过设置页默认视图、视图菜单或 `Ctrl+1/2/3/4` 切换；长文档上每次输入都会同步重新解析块，性能基线待补充；
 - AI 助手为可选功能：v1 仅 DeepSeek 两个模型；不做图片/附件、联网搜索、会话导出（后续版本）；
 - AI 写回文档是**单次文本写入**：diff 按**行**对比（不做字符级 / 多文件 patch）；任一侧超过 5000 行时不逐块对比，进入审阅层「文档过长」显式确认（直接替换 / 撤销 / 重新生成），只有点「直接替换」才写回，可 Ctrl+Z 撤销；回答被截断（`incomplete`）或连接提前结束（`NETWORK`）时不写回并提示重试，截断状态随会话持久化；本期为「约定式 Agent」（单轮请求 + diff 推导），工具调用多轮回路预留接口未实现；
+- 已知的**长文本渲染 / 写回性能**限制尚未消除：大文件预览仍在输入停顿后全量解析重建，实时渲染每次输入全量解析并重建全部块，AI 整篇写回仍走原生撤销兼容路径、审阅层一次性渲染全部 diff 行（详见 `docs/KNOWN-ISSUES.md` 的 KI-UI-14 / KI-LIVE-02 / KI-AI-01）；
 - 预览区选中文字执行 AI 写回时，先通过 `preview-source-map.js` 把渲染选区映射回 Markdown 源码（覆盖行内格式、链接、软换行、列表 / 表格、任务列表、代码块等）；HTML 实体 / 反斜杠转义等源码与渲染文本非等长的片段、或仅覆盖图片 / 分隔线的选区无法可靠定位，此时替换与带选区插入会在切换视图前明确拒绝，不会复用旧 textarea 选区；
 - 长文整篇写回（含 oversize「直接替换」）仍走 `execCommand('insertText')` 以保留原生撤销栈：Chromium 在 5000 行级文本上可能阻塞数秒至十余秒（实测约 18–21s）；后续可评估改 `setRangeText` + 应用级撤销栈，当前以审阅确认避免误覆盖；
 - 设置页快捷键仅可自定义**应用级动作**（17 项），编辑器内置键位（Ctrl+Z / Y / X / C / V / A / B / I / K、Ctrl+`、Tab、Enter 等）为保留键、不可覆盖；设置备份只含可移植偏好（外观 / 编辑器 / 预览 / AI 生成参数 / 快捷键 / 自定义指令），**不含 API Key、会话、最近列表与已打开文件夹**；
